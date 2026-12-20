@@ -80,7 +80,7 @@ function vListe() {
   <div class="big"><button class="pri" data-a="photo">Photo d'une recette</button><button data-a="doc">Importer un fichier</button></div>
   <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button></div>
   ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}</div>` : ""}
-  ${recettes.length ? `<label for="q">Rechercher une recette ou un ingrédient</label><input id="q" type="search" value="${esc(st.q)}" placeholder="ex. sauce, saumon…">
+  ${recettes.length ? `<label for="q">Rechercher une recette ou un ingrédient</label><div class="row" style="flex-wrap:nowrap"><input id="q" type="search" value="${esc(st.q)}" placeholder="ex. sauce, saumon…" style="flex:1"><button class="mic" id="micQ" data-a="micq" data-on="false" ${SR ? "" : "hidden"} aria-label="Rechercher à la voix">Voix</button></div>
   <div class="chips">${["Toutes", ...used].map(c => `<button data-cat="${esc(c)}" aria-pressed="${st.cat === c}">${esc(c)}</button>`).join("")}</div>
   <ul class="list">${l.map(r => `<li><button data-open="${esc(r.id)}"><b>${esc(r.titre)}</b><span class="tag">${esc(r.cat)} · ${esc(r.portions)} couv.</span></button></li>`).join("") || '<li class="tag">Aucune recette trouvée.</li>'}</ul>
   <p class="tag" style="margin-top:16px">${recettes.length} recette${recettes.length > 1 ? "s" : ""}</p>`
@@ -89,7 +89,7 @@ function vListe() {
 function vFiche() {
   const r = recettes.find(x => x.id === st.id); if (!r) { st.view = "liste"; return vListe(); }
   const n = st.cv[r.id] ?? r.portions; const k = n / (r.portions || 1);
-  return `<div class="fiche"><span class="tag">${esc(r.cat)}</span><h2>${esc(r.titre)}</h2>
+  return `<div class="fiche"><img id="platImg" class="photo" alt="Photo du plat" hidden style="margin:0 0 12px"><span class="tag">${esc(r.cat)}</span><h2>${esc(r.titre)}</h2>
   <div class="couverts"><button data-a="moins" aria-label="Moins">−</button><input id="cv" type="number" inputmode="numeric" min="1" value="${n}" aria-label="Nombre de couverts"><button data-a="plus" aria-label="Plus">+</button><span>couverts<br><small>recette de base : ${esc(r.portions)}</small></span>
   <div class="q">${[10, 20, 30, 50, 100].map(v => `<button data-cv="${v}">${v}</button>`).join("")}<button data-cv="${r.portions}">Base</button></div></div>
   <table><tbody>${(r.ings || []).map(i => `<tr><td class="qt">${esc(i.q == null ? (i.u || "") : fmtQ(i.q * k, i.u))}</td><td>${esc(i.nom)}</td></tr>`).join("")}</tbody></table>
@@ -98,7 +98,8 @@ function vFiche() {
   <label for="nn">Nouvelle note</label><textarea id="nn" placeholder="Écris ou dicte une note…"></textarea>
   <div class="row" style="margin-top:8px"><button class="mic" id="mic" data-a="mic" data-on="false" hidden>Dicter</button><button class="ghost" data-a="fix" id="fix" hidden>Corriger le texte</button><button class="pri" data-a="addnote">Ajouter la note</button></div></section>
   <details id="ph" hidden><summary>Voir la photo d'origine</summary><img id="phImg" class="photo" alt="Photo d'origine de la recette"></details>
-  <div class="row" style="margin-top:24px"><button data-a="edit">Modifier</button><button class="ghost" data-a="del" id="del">Supprimer</button></div></div>`;
+  <div class="row" style="margin-top:24px"><button class="pri" data-a="pdf" id="pdfBtn">Partager en PDF</button><button data-a="plat">${r.plat ? "Changer la photo du plat" : "Ajouter une photo du plat"}</button>${r.plat ? `<button class="ghost" data-a="rmplat">Retirer la photo</button>` : ""}</div>
+  <div class="row" style="margin-top:10px"><button data-a="edit">Modifier</button><button class="ghost" data-a="del" id="del">Supprimer</button></div></div>`;
 }
 function vEdit() {
   const d = st.draft;
@@ -132,7 +133,14 @@ function vReglages() {
   <div class="row"><button data-a="export">Télécharger une sauvegarde</button><button class="ghost" data-a="import">Restaurer une sauvegarde</button></div>
   <p class="tag" style="margin-top:24px">Pour installer l'appli : menu ⋮ de Chrome, puis « Ajouter à l'écran d'accueil » ou « Installer l'application ».</p>`;
 }
+let platUrl = null;
+async function showPlat(id) {
+  const r = recettes.find(x => x.id === id); if (!r?.plat) return;
+  const b = await photoGet("plat:" + id).catch(() => null); if (!b || st.id !== id || !$("platImg")) return;
+  if (platUrl) URL.revokeObjectURL(platUrl); platUrl = URL.createObjectURL(b); $("platImg").src = platUrl; $("platImg").hidden = false;
+}
 async function showPhoto(id) {
+  showPlat(id);
   const r = recettes.find(x => x.id === id); if (!r?.photo) return;
   const b = await photoGet(id).catch(() => null); if (!b || st.id !== id || !$("ph")) return;
   if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = URL.createObjectURL(b);
@@ -176,8 +184,9 @@ document.addEventListener("click", async e => {
       if (!delArm) { delArm = true; b.textContent = "Confirmer la suppression"; b.classList.add("pri");
         setTimeout(() => { delArm = false; const d = $("del"); if (d) { d.textContent = "Supprimer"; d.classList.remove("pri"); } }, 4000); }
       else { delArm = false; const copy = structuredClone(r); const ph = r.photo ? await photoGet(r.id).catch(() => null) : null;
-        recettes = recettes.filter(x => x.id !== r.id); await dbDel(r.id); if (ph) await photoDel(r.id);
-        st.view = "liste"; render(); toast("Recette supprimée.", async () => { if (ph) await photoPut(copy.id, ph); await save(copy); }); }
+        const pl = r.plat ? await photoGet("plat:" + r.id).catch(() => null) : null;
+        recettes = recettes.filter(x => x.id !== r.id); await dbDel(r.id); if (ph) await photoDel(r.id); if (pl) await photoDel("plat:" + r.id);
+        st.view = "liste"; render(); toast("Recette supprimée.", async () => { if (ph) await photoPut(copy.id, ph); if (pl) await photoPut("plat:" + copy.id, pl); await save(copy); }); }
       break;
     case "addi": readDraft(); st.draft.ings.push({q: null, u: "", nom: ""}); render(); document.querySelector(`#ings [data-i="${st.draft.ings.length - 1}"]`)?.focus(); break;
     case "save": {
@@ -198,6 +207,10 @@ document.addEventListener("click", async e => {
     case "testkey": testKey(b); break;
     case "sharekey": { const link = keyLink(); if (navigator.share) navigator.share({title: "Mes recettes", text: "Ouvre ce lien dans Chrome pour installer l'appli de recettes :", url: link}).catch(() => {}); else copyLink(link); break; }
     case "copykey": copyLink(keyLink()); break;
+    case "micq": micSearch(b); break;
+    case "plat": $("fPlat").click(); break;
+    case "rmplat": await photoDel("plat:" + r.id).catch(() => {}); delete r.plat; await save(r); break;
+    case "pdf": sharePdf(r, b); break;
     case "logout": unlocked = false; lock.until = 0; await setPut("lock", lock); apiKey = ""; st.view = "liste"; render(); break;
     case "removelock": lock = null; await setPut("lock", null); render(); toast("Protection retirée."); break;
     case "resetlock": if (b.dataset.sure) { lock = null; unlocked = true; apiKey = ""; await setPut("lock", null); await setPut("apiKey", ""); render(); toast("Protection retirée. Remets la clé dans Réglages."); }
@@ -240,6 +253,16 @@ function toggleMic() {
   try { rec.start(); listening = true; } catch { listening = false; }
   micUI();
 }
+function micSearch(b) {
+  if (!SR) return; if (b.dataset.on === "true") { try { recQ?.stop(); } catch {} return; }
+  stopMic(); recQ = new SR(); recQ.lang = "fr-FR"; recQ.continuous = false; recQ.interimResults = true;
+  recQ.onresult = ev => { const t = [...ev.results].map(r => r[0].transcript).join("").trim().replace(/[.!?]$/, ""); const q = $("q"); if (q) q.value = t;
+    if (ev.results[ev.results.length - 1].isFinal) { st.q = t; render(); } };
+  recQ.onend = () => { const m = $("micQ"); if (m) { m.dataset.on = "false"; m.textContent = "Voix"; } };
+  recQ.onerror = ev => { if (ev.error === "not-allowed" || ev.error === "service-not-allowed") toast("Autorise le micro pour Chrome dans les réglages du téléphone."); };
+  try { recQ.start(); b.dataset.on = "true"; b.textContent = "J'écoute…"; } catch {}
+}
+let recQ = null;
 function stopMic() { listening = false; try { rec?.stop(); } catch {} micUI(); }
 
 /* ---------- Claude ---------- */
@@ -416,10 +439,46 @@ async function keyFromLink() {
   await setPut("apiKey", k); if (unlocked) apiKey = k; toast("Clé installée. Tout est prêt.");
 }
 
+/* ---------- partage en PDF ---------- */
+const pdfTxt = t => String(t ?? "").replace(/œ/g, "oe").replace(/Œ/g, "OE").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...").replace(/ /g, " ");
+async function sharePdf(r, b) {
+  b.disabled = true; const old = b.textContent; b.textContent = "Création du PDF…";
+  try {
+    await lib("vendor/jspdf.umd.min.js"); const {jsPDF} = window.jspdf;
+    const doc = new jsPDF({unit: "mm", format: "a4"}); const W = 210, M = 16, CW = W - 2 * M; let y = M;
+    const page = h => { if (y + h > 297 - M) { doc.addPage(); y = M; } };
+    const n = st.cv[r.id] ?? r.portions, k = n / (r.portions || 1);
+    if (r.plat) { const p = await photoGet("plat:" + r.id).catch(() => null);
+      if (p) { const url = "data:image/jpeg;base64," + await b64(p); const im = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
+        const h = Math.min(90, CW * im.height / im.width), w = h * im.width / im.height; doc.addImage(url, "JPEG", M + (CW - w) / 2, y, w, h); y += h + 8; } }
+    doc.setTextColor(120); doc.setFontSize(11); doc.text(pdfTxt(r.cat), M, y); y += 11;
+    doc.setTextColor(20); doc.setFont("helvetica", "bold"); doc.setFontSize(24);
+    for (const l of doc.splitTextToSize(pdfTxt(r.titre), CW)) { page(10); doc.text(l, M, y); y += 10; }
+    doc.setFontSize(13); doc.setTextColor(226, 72, 45); doc.text(pdfTxt(`Pour ${n.toLocaleString("fr-FR")} couverts`), M, y); y += 10;
+    doc.setTextColor(20); doc.setFontSize(16); doc.text("Ingrédients", M, y); y += 8;
+    doc.setFontSize(12);
+    for (const i of r.ings || []) { const q = i.q == null ? (i.u || "") : fmtQ(i.q * k, i.u); const ls = doc.splitTextToSize(pdfTxt(i.nom), CW - 40);
+      page(ls.length * 6 + 2); doc.setFont("helvetica", "bold"); doc.text(pdfTxt(q), M + 34, y, {align: "right"});
+      doc.setFont("helvetica", "normal"); doc.text(ls, M + 40, y); y += ls.length * 6 + 1.5; }
+    if (r.etapes?.length) { y += 6; page(14); doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text("Étapes", M, y); y += 8; doc.setFontSize(12);
+      r.etapes.forEach((e, i) => { const ls = doc.splitTextToSize(pdfTxt(e), CW - 8); page(ls.length * 6 + 3);
+        doc.setFont("helvetica", "bold"); doc.text(i + 1 + ".", M, y); doc.setFont("helvetica", "normal"); doc.text(ls, M + 8, y); y += ls.length * 6 + 3; }); }
+    if (r.notes?.length) { y += 4; page(14); doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text("Notes", M, y); y += 8; doc.setFontSize(11); doc.setFont("helvetica", "normal");
+      for (const nt of r.notes) { const ls = doc.splitTextToSize(pdfTxt(nt.t), CW); page(ls.length * 5.5 + 3); doc.text(ls, M, y); y += ls.length * 5.5 + 3; } }
+    const name = (r.titre.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "recette") + ".pdf";
+    const file = new File([doc.output("blob")], name, {type: "application/pdf"});
+    if (navigator.canShare?.({files: [file]})) { await navigator.share({files: [file], title: r.titre}).catch(() => {}); }
+    else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("PDF téléchargé."); }
+  } catch { toast("Impossible de créer le PDF."); }
+  b.disabled = false; b.textContent = old;
+}
+
 /* ---------- sauvegarde ---------- */
 async function exportBackup() {
   const photos = {};
-  for (const r of recettes) if (r.photo) { const p = await photoGet(r.id).catch(() => null); if (p) photos[r.id] = await b64(p); }
+  for (const r of recettes) {
+    if (r.photo) { const p = await photoGet(r.id).catch(() => null); if (p) photos[r.id] = await b64(p); }
+    if (r.plat) { const p = await photoGet("plat:" + r.id).catch(() => null); if (p) photos["plat:" + r.id] = await b64(p); } }
   const blob = new Blob([JSON.stringify({app: "mes-recettes", version: 1, date: new Date().toISOString(), recettes, photos})], {type: "application/json"});
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   const d = new Date(); a.download = `recettes-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}.json`;
@@ -430,7 +489,7 @@ async function importBackup(f) {
   if (!f) return;
   try { const j = JSON.parse(await f.text()); if (j.app !== "mes-recettes" || !Array.isArray(j.recettes)) throw 0;
     let n = 0; for (const r of j.recettes) { if (!r?.id || !r.titre) continue;
-      if (j.photos?.[r.id]) { const bin = atob(j.photos[r.id]); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); await photoPut(r.id, new Blob([u], {type: "image/jpeg"})); }
+      for (const key of [r.id, "plat:" + r.id]) if (j.photos?.[key]) { const bin = atob(j.photos[key]); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); await photoPut(key, new Blob([u], {type: "image/jpeg"})); }
       await dbPut(r); n++; }
     recettes = await dbAll(); render(); toast(`${n} recettes restaurées.`); }
   catch { toast("Ce fichier n'est pas une sauvegarde de l'appli."); }
@@ -440,6 +499,11 @@ async function importBackup(f) {
 $("fPhoto").addEventListener("change", e => { onPhotos(e.target.files); e.target.value = ""; });
 $("fGal").addEventListener("change", e => { onPhotos(e.target.files); e.target.value = ""; });
 $("fDoc").addEventListener("change", e => { onDoc(e.target.files[0]); e.target.value = ""; });
+$("fPlat").addEventListener("change", async e => {
+  const f = e.target.files[0]; e.target.value = ""; const r = recettes.find(x => x.id === st.id); if (!f || !r) return;
+  try { await photoPut("plat:" + r.id, await shrink(f, 1600)); r.plat = true; await save(r); toast("Photo du plat ajoutée."); }
+  catch { toast("Impossible d'ouvrir cette photo."); }
+});
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
   idb = await openDb(); recettes = await dbAll(); lock = (await setGet("lock")) || null; unlocked = !lock || lock.until > Date.now();
