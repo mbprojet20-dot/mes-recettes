@@ -1,3 +1,4 @@
+import {SUPABASE_URL, SUPABASE_KEY} from "./config.js";
 // Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
 const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
 const MODEL = "claude-opus-5-5";
@@ -22,13 +23,20 @@ function tx(store, mode, fn) {
   });
 }
 const dbAll = () => tx("recettes", "readonly", s => s.getAll());
-const dbPut = r => tx("recettes", "readwrite", s => s.put(r));
-const dbDel = id => tx("recettes", "readwrite", s => s.delete(id));
+// Les versions "Raw" n'enregistrent que sur le téléphone ; les autres notent aussi la modification à envoyer au compte en ligne.
+const dbPutRaw = r => tx("recettes", "readwrite", s => s.put(r));
+const dbDelRaw = id => tx("recettes", "readwrite", s => s.delete(id));
 const photoGet = id => tx("photos", "readonly", s => s.get(id));
-const photoPut = (id, b) => tx("photos", "readwrite", s => s.put(b, id));
-const photoDel = id => tx("photos", "readwrite", s => s.delete(id));
+const photoPutRaw = (id, b) => tx("photos", "readwrite", s => s.put(b, id));
+const photoDelRaw = id => tx("photos", "readwrite", s => s.delete(id));
 const setGet = k => tx("reglages", "readonly", s => s.get(k));
-const setPut = (k, v) => tx("reglages", "readwrite", s => s.put(v, k));
+const setPutRaw = (k, v) => tx("reglages", "readwrite", s => s.put(v, k));
+const dbPut = async r => { await dbPutRaw(r); mark("r:" + r.id); };
+const dbDel = async id => { await dbDelRaw(id); mark("r:" + id); };
+const photoPut = async (id, b) => { await photoPutRaw(id, b); mark("p:" + id); };
+const photoDel = async id => { await photoDelRaw(id); mark("p:" + id); };
+const setPut = async (k, v) => { await setPutRaw(k, v); if (k === "mercuriale" || k === "apiKey") mark("profil"); };
+const photoAny = async k => (await photoGet(k).catch(() => null)) || await photoCloud(k);
 
 /* ---------- état ---------- */
 let recettes = [], apiKey = "";
@@ -64,7 +72,8 @@ function fmtQ(q, u) { u = (u || "").trim(); const ul = u.toLowerCase();
 /* ---------- rendu ---------- */
 function render() {
   const a = $("app");
-  if (lock && !unlocked) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vLogin(); return; } $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
+  if (CLOUD && !cloudUser) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vCloudLogin(); return; }
+  if (!CLOUD && lock && !unlocked) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vLogin(); return; } $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
   const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages", travail: "Fiche technique"};
   $("titre").textContent = titles[st.view];
   a.innerHTML = st.view === "travail" ? vTravail() : st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
@@ -123,7 +132,7 @@ function vReglages() {
   ${apiKey ? `<h2 style="font-size:22px;margin-top:24px">Installer la clé sur un autre téléphone</h2>
   <p>Crée un lien et envoie-le en message privé. Il suffit de l'ouvrir dans Chrome sur l'autre téléphone pour que la clé y soit enregistrée. Ne le publie nulle part : quiconque a ce lien peut utiliser ton crédit.</p>
   <div class="row"><button data-a="sharekey">Partager le lien</button><button class="ghost" data-a="copykey">Copier le lien</button></div><div id="shareMsg"></div>` : ""}
-  ${vLockSettings()}
+  ${CLOUD ? vCompte() : vLockSettings()}
   <h2 style="font-size:26px;margin-top:30px">Consommation</h2>
   ${conso.mois === moisCourant() ? `<div class="couverts" style="display:block"><div style="font-size:34px;font-weight:700">${esc(usd(conso.cout))}</div><div>ce mois-ci, pour ${conso.n} lecture${conso.n > 1 ? "s" : ""}${conso.n ? ` (en moyenne ${esc(usd(conso.cout / conso.n))})` : ""}</div></div>` : `<p>Aucune lecture ce mois-ci.</p>`}
   <p class="tag">Depuis l'installation : ${esc(usd(conso.total))} pour ${conso.nTotal} lecture${conso.nTotal > 1 ? "s" : ""}${conso.dernier ? ` · dernière : ${esc(usd(conso.dernier.c))} (${esc(conso.dernier.quoi)}, ${esc(new Date(conso.dernier.d).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}))})` : ""}.</p>
@@ -136,13 +145,13 @@ function vReglages() {
 let platUrl = null;
 async function showPlat(id) {
   const r = recettes.find(x => x.id === id); if (!r?.plat) return;
-  const b = await photoGet("plat:" + id).catch(() => null); if (!b || st.id !== id || !$("platImg")) return;
+  const b = await photoAny("plat:" + id); if (!b || st.id !== id || !$("platImg")) return;
   if (platUrl) URL.revokeObjectURL(platUrl); platUrl = URL.createObjectURL(b); $("platImg").src = platUrl; $("platImg").hidden = false;
 }
 async function showPhoto(id) {
   showPlat(id);
   const r = recettes.find(x => x.id === id); if (!r?.photo) return;
-  const b = await photoGet(id).catch(() => null); if (!b || st.id !== id || !$("ph")) return;
+  const b = await photoAny(id); if (!b || st.id !== id || !$("ph")) return;
   if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = URL.createObjectURL(b);
   $("phImg").src = photoUrl; $("ph").hidden = false;
 }
@@ -215,6 +224,8 @@ document.addEventListener("click", async e => {
     case "plat": $("fPlat").click(); break;
     case "rmplat": await photoDel("plat:" + r.id).catch(() => {}); delete r.plat; await save(r); break;
     case "pdf": sharePdf(r, b); break;
+    case "sync": sync(true); break;
+    case "cloudout": cloudLogout(b); break;
     case "logout": unlocked = false; lock.until = 0; await setPut("lock", lock); apiKey = ""; st.view = "liste"; render(); break;
     case "removelock": lock = null; await setPut("lock", null); render(); toast("Protection retirée."); break;
     case "resetlock": if (b.dataset.sure) { lock = null; unlocked = true; apiKey = ""; await setPut("lock", null); await setPut("apiKey", ""); render(); toast("Protection retirée. Remets la clé dans Réglages."); }
@@ -440,6 +451,135 @@ function vLockSettings() {
     <button class="pri" style="margin-top:12px">Activer la protection</button></form><div id="lockMsg"></div>`}`;
 }
 
+/* ---------- comptes en ligne (Supabase) ---------- */
+const CLOUD = !!(SUPABASE_URL && SUPABASE_KEY);
+let sb = null, cloudUser = null, cloudErr = false, dirty = new Set(), syncing = false, syncTimer = null, etat = {t: "", d: 0}, recovery = false;
+function mark(k) { if (!CLOUD || !cloudUser) return; dirty.add(k); setPutRaw("dirty", [...dirty]).catch(() => {}); clearTimeout(syncTimer); syncTimer = setTimeout(sync, 2000); }
+async function cloudInit() {
+  await lib("vendor/supabase.js");
+  sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth: {persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: "mes-recettes-auth"}});
+  sb.auth.onAuthStateChange(ev => { if (ev === "PASSWORD_RECOVERY") { recovery = true; st.view = "reglages"; setTimeout(render, 0); } });
+  const {data} = await sb.auth.getSession(); const u = data.session?.user || null;
+  dirty = new Set((await setGet("dirty")) || []);
+  if (u && (await setGet("cloudUser")) === u.id) cloudUser = u; else if (u) await onLogin(u);
+  addEventListener("online", () => sync());
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") sync(); });
+  setInterval(() => { if (document.visibilityState === "visible") sync(); }, 60000);
+}
+async function onLogin(u) {
+  const last = await setGet("cloudUser");
+  if (last && last !== u.id) { // autre personne sur ce téléphone : on vide les données locales de la précédente
+    await tx("recettes", "readwrite", s => s.clear()); await tx("photos", "readwrite", s => s.clear());
+    for (const k of ["mercuriale", "apiKey", "lastPull", "dirty"]) await setPutRaw(k, undefined);
+    recettes = []; merc = {}; apiKey = ""; dirty = new Set();
+  } else if (!last) { // première connexion sur ce téléphone : on envoie les recettes déjà présentes
+    for (const r of recettes) { dirty.add("r:" + r.id); if (r.photo) dirty.add("p:" + r.id); if (r.plat) dirty.add("p:plat:" + r.id); }
+    if (Object.keys(merc).length || apiKey) dirty.add("profil");
+  }
+  cloudUser = u; await setPutRaw("cloudUser", u.id); await setPutRaw("dirty", [...dirty]);
+}
+const photoPath = k => cloudUser.id + "/" + k.replace(":", "_") + ".jpg";
+async function photoCloud(k) {
+  if (!CLOUD || !cloudUser || !navigator.onLine) return null;
+  try { const {data, error} = await sb.storage.from("photos").download(photoPath(k)); if (error || !data) return null; await photoPutRaw(k, data); return data; } catch { return null; }
+}
+async function pullProfil() {
+  const {data, error} = await sb.from("profils").select("mercuriale,cle_api").eq("user_id", cloudUser.id).maybeSingle(); if (error) throw error;
+  if (dirty.has("profil")) return;
+  if (!data) { if (Object.keys(merc).length || apiKey) mark("profil"); return; }
+  merc = data.mercuriale || {}; await setPutRaw("mercuriale", merc);
+  if (data.cle_api && data.cle_api !== apiKey) { apiKey = data.cle_api; await setPutRaw("apiKey", apiKey); }
+  else if (!data.cle_api && apiKey) mark("profil");
+}
+async function sync(manuel) {
+  if (!CLOUD || !cloudUser || syncing) return;
+  if (!navigator.onLine) { etat = {t: "offline", d: Date.now()}; majEtat(); return; }
+  syncing = true; etat = {t: "busy", d: Date.now()}; majEtat(); let change = false;
+  try {
+    for (const k of [...dirty]) {
+      if (k === "profil") { const {error} = await sb.from("profils").upsert({user_id: cloudUser.id, mercuriale: merc, cle_api: apiKey, maj: Date.now()}); if (error) throw error; }
+      else if (k.startsWith("r:")) { const id = k.slice(2), r = recettes.find(x => x.id === id);
+        const row = r ? {user_id: cloudUser.id, id, data: r, maj: r.maj || Date.now(), supprime: false} : {user_id: cloudUser.id, id, data: {}, maj: Date.now(), supprime: true};
+        const {error} = await sb.from("recettes").upsert(row); if (error) throw error; }
+      else if (k.startsWith("p:")) { const key = k.slice(2), blob = await photoGet(key).catch(() => null);
+        const {error} = blob ? await sb.storage.from("photos").upload(photoPath(key), blob, {upsert: true, contentType: "image/jpeg"}) : await sb.storage.from("photos").remove([photoPath(key)]);
+        if (error) throw error; }
+      dirty.delete(k); await setPutRaw("dirty", [...dirty]);
+    }
+    let since = (await setGet("lastPull")) || "1970-01-01T00:00:00Z";
+    for (;;) {
+      const {data, error} = await sb.from("recettes").select("id,data,maj,supprime,modifie").gt("modifie", since).order("modifie").limit(500); if (error) throw error;
+      for (const row of data) {
+        since = row.modifie; if (dirty.has("r:" + row.id)) continue;
+        const loc = recettes.find(x => x.id === row.id);
+        if (row.supprime) { if (loc) { recettes = recettes.filter(x => x.id !== row.id); await dbDelRaw(row.id); change = true; }
+          await photoDelRaw(row.id).catch(() => {}); await photoDelRaw("plat:" + row.id).catch(() => {}); }
+        else if (!loc || (loc.maj || 0) < row.maj) { const r = {...row.data, id: row.id};
+          recettes = loc ? recettes.map(x => x.id === row.id ? r : x) : [...recettes, r]; await dbPutRaw(r); change = true;
+          for (const pk of [row.id, "plat:" + row.id]) if (!dirty.has("p:" + pk)) await photoDelRaw(pk).catch(() => {}); }
+      }
+      await setPutRaw("lastPull", since); if (data.length < 500) break;
+    }
+    await pullProfil();
+    etat = {t: dirty.size ? "pending" : "ok", d: Date.now()};
+    if (manuel) toast("Synchronisation terminée.");
+  } catch (e) {
+    etat = {t: "err", d: Date.now(), m: String(e?.message || e)};
+    if (/JWT|expired|not authenticated|401/i.test(etat.m)) { const {data} = await sb.auth.getSession(); if (!data.session) { cloudUser = null; render(); } }
+    if (manuel) toast("La synchronisation a échoué. Réessaie plus tard.");
+  }
+  syncing = false; majEtat();
+  if (change && (st.view === "liste" || (st.view === "fiche" && document.activeElement?.id !== "nn"))) render();
+}
+function etatTxt() {
+  if (!cloudUser) return "";
+  const n = dirty.size, h = etat.d ? new Date(etat.d).toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"}) : "";
+  if (etat.t === "busy") return "Synchronisation…";
+  if (etat.t === "offline") return n ? `Hors ligne : ${n} modification${n > 1 ? "s" : ""} en attente` : "Hors ligne : tout est enregistré sur le téléphone";
+  if (etat.t === "err") return n ? `Pas encore synchronisé (${n} en attente), nouvel essai automatique` : "Synchronisation impossible pour l'instant";
+  if (n) return `${n} modification${n > 1 ? "s" : ""} en attente`;
+  return etat.d ? `Synchronisé à ${h}` : "Connecté";
+}
+function majEtat() { const e = $("syncEtat"); if (e) e.textContent = etatTxt(); }
+function vCloudLogin() {
+  return `<div style="max-width:420px;margin:30px auto"><h2 style="font-size:30px">Connexion</h2>
+  ${cloudErr ? `<div class="msg err">Impossible de joindre le serveur. Vérifie la connexion internet puis recharge l'appli.</div>` : ""}
+  <form id="cloudF"><label for="cId">Identifiant (adresse e-mail)</label><input id="cId" type="email" autocomplete="username" autocapitalize="none" required>
+  <label for="cPw">Mot de passe</label><input id="cPw" type="password" autocomplete="current-password" required>
+  <button class="pri" style="width:100%;margin-top:14px" id="cBtn">Se connecter</button></form><div id="cMsg"></div>
+  <details><summary>Mot de passe oublié ?</summary><p>Entre ton adresse e-mail ci-dessus puis appuie ici : tu recevras un lien pour choisir un nouveau mot de passe.</p><button class="ghost" data-a="cloudreset">Recevoir le lien</button></details>
+  <p class="tag" style="margin-top:20px">Pas de compte ? Demande à Mael de t'en créer un.</p></div>`;
+}
+function vCompte() {
+  return `<h2 style="font-size:26px;margin-top:30px">Compte</h2>
+  <p>Connecté avec <b>${esc(cloudUser?.email || "")}</b>. Tes recettes, photos et prix sont sauvegardés en ligne : tu les retrouves sur n'importe quel téléphone en te connectant.</p>
+  <p class="tag" id="syncEtat">${esc(etatTxt())}</p>
+  ${recovery ? `<div class="msg">Choisis ton nouveau mot de passe ci-dessous.</div>` : ""}
+  <form id="pwF"><label for="npw">${recovery ? "Nouveau mot de passe" : "Changer de mot de passe"}</label><div class="row" style="flex-wrap:nowrap"><input id="npw" type="password" autocomplete="new-password" minlength="8" placeholder="8 caractères minimum" style="flex:1"><button class="ghost">Valider</button></div></form>
+  <div class="row" style="margin-top:12px"><button data-a="sync">Synchroniser maintenant</button><button class="ghost" data-a="cloudout" id="cloudout">Se déconnecter</button></div>`;
+}
+document.addEventListener("submit", async e => {
+  if (e.target.id === "cloudF") { e.preventDefault(); const btn = $("cBtn"); btn.disabled = true; $("cMsg").innerHTML = "";
+    try { if (!sb) await cloudInit();
+      const {data, error} = await sb.auth.signInWithPassword({email: $("cId").value.trim(), password: $("cPw").value});
+      if (error) throw error; cloudErr = false; await onLogin(data.user); st.view = "liste"; render(); toast("Connexion réussie. Récupération des recettes…"); await sync(); }
+    catch (err) { const m = String(err?.message || ""); $("cMsg").innerHTML = `<div class="msg err">${/invalid login|credentials/i.test(m) ? "Identifiant ou mot de passe incorrect." : /fetch|network/i.test(m) ? "Pas de connexion au serveur. Vérifie internet." : "Connexion impossible : " + esc(m)}</div>`; btn.disabled = false; }
+  }
+  if (e.target.id === "pwF") { e.preventDefault(); const p = $("npw").value;
+    if (p.length < 8) { toast("8 caractères minimum."); return; }
+    const {error} = await sb.auth.updateUser({password: p}); if (error) toast("Échec : " + error.message); else { recovery = false; $("npw").value = ""; render(); toast("Mot de passe changé."); } }
+});
+document.addEventListener("click", async e => {
+  const b = e.target.closest('[data-a="cloudreset"]'); if (!b) return;
+  const email = $("cId")?.value.trim(); if (!email) { toast("Entre d'abord ton adresse e-mail."); $("cId")?.focus(); return; }
+  try { if (!sb) await cloudInit(); const {error} = await sb.auth.resetPasswordForEmail(email, {redirectTo: location.origin + location.pathname}); if (error) throw error;
+    toast("Si ce compte existe, un e-mail vient d'être envoyé."); } catch { toast("Envoi impossible pour l'instant."); }
+});
+async function cloudLogout(b) {
+  if (dirty.size && !b.dataset.sure) { await sync(); if (dirty.size) { b.dataset.sure = "1"; b.classList.add("pri"); b.textContent = `Se déconnecter quand même (${dirty.size} modification${dirty.size > 1 ? "s" : ""} non envoyée${dirty.size > 1 ? "s" : ""})`; return; } }
+  await sb.auth.signOut().catch(() => {}); cloudUser = null; st.view = "liste"; render();
+}
+
 /* ---------- lien avec clé (la clé reste dans la partie # du lien, jamais envoyée au serveur) ---------- */
 function keyLink() { return location.origin + location.pathname + "#cle=" + encodeURIComponent(apiKey); }
 async function copyLink(link) {
@@ -576,7 +716,7 @@ async function sharePdf(r, b) {
     const doc = new jsPDF({unit: "mm", format: "a4"}); const W = 210, M = 16, CW = W - 2 * M; let y = M;
     const page = h => { if (y + h > 297 - M) { doc.addPage(); y = M; } };
     const n = st.cv[r.id] ?? r.portions, k = n / (r.portions || 1);
-    if (r.plat) { const p = await photoGet("plat:" + r.id).catch(() => null);
+    if (r.plat) { const p = await photoAny("plat:" + r.id);
       if (p) { const url = "data:image/jpeg;base64," + await b64(p); const im = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = url; });
         const h = Math.min(90, CW * im.height / im.width), w = h * im.width / im.height; doc.addImage(url, "JPEG", M + (CW - w) / 2, y, w, h); y += h + 8; } }
     doc.setTextColor(120); doc.setFontSize(11); doc.text(pdfTxt(r.cat), M, y); y += 11;
@@ -605,8 +745,8 @@ async function sharePdf(r, b) {
 async function exportBackup() {
   const photos = {};
   for (const r of recettes) {
-    if (r.photo) { const p = await photoGet(r.id).catch(() => null); if (p) photos[r.id] = await b64(p); }
-    if (r.plat) { const p = await photoGet("plat:" + r.id).catch(() => null); if (p) photos["plat:" + r.id] = await b64(p); } }
+    if (r.photo) { const p = await photoAny(r.id); if (p) photos[r.id] = await b64(p); }
+    if (r.plat) { const p = await photoAny("plat:" + r.id); if (p) photos["plat:" + r.id] = await b64(p); } }
   const blob = new Blob([JSON.stringify({app: "mes-recettes", version: 1, date: new Date().toISOString(), recettes, photos})], {type: "application/json"});
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
   const d = new Date(); a.download = `recettes-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}.json`;
@@ -634,9 +774,11 @@ $("fPlat").addEventListener("change", async e => {
 });
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
-  idb = await openDb(); recettes = await dbAll(); lock = (await setGet("lock")) || null; unlocked = !lock || lock.until > Date.now();
+  idb = await openDb(); recettes = await dbAll(); lock = CLOUD ? null : (await setGet("lock")) || null; unlocked = !lock || lock.until > Date.now();
   apiKey = unlocked ? (await setGet("apiKey")) || "" : ""; merc = (await setGet("mercuriale")) || {}; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
   navigator.storage?.persist?.().catch(() => {});
 } catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
+if (CLOUD) { try { await cloudInit(); } catch { cloudErr = true; } }
 render();
+if (CLOUD && cloudUser) sync();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
