@@ -63,7 +63,8 @@ function fmtQ(q, u) { u = (u || "").trim(); const ul = u.toLowerCase();
 
 /* ---------- rendu ---------- */
 function render() {
-  const a = $("app"); $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
+  const a = $("app");
+  if (lock && !unlocked) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vLogin(); return; } $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
   const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages"};
   $("titre").textContent = titles[st.view];
   a.innerHTML = st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
@@ -121,6 +122,7 @@ function vReglages() {
   ${apiKey ? `<h2 style="font-size:22px;margin-top:24px">Installer la clé sur un autre téléphone</h2>
   <p>Crée un lien et envoie-le en message privé. Il suffit de l'ouvrir dans Chrome sur l'autre téléphone pour que la clé y soit enregistrée. Ne le publie nulle part : quiconque a ce lien peut utiliser ton crédit.</p>
   <div class="row"><button data-a="sharekey">Partager le lien</button><button class="ghost" data-a="copykey">Copier le lien</button></div><div id="shareMsg"></div>` : ""}
+  ${vLockSettings()}
   <h2 style="font-size:26px;margin-top:30px">Consommation</h2>
   ${conso.mois === moisCourant() ? `<div class="couverts" style="display:block"><div style="font-size:34px;font-weight:700">${esc(usd(conso.cout))}</div><div>ce mois-ci, pour ${conso.n} lecture${conso.n > 1 ? "s" : ""}${conso.n ? ` (en moyenne ${esc(usd(conso.cout / conso.n))})` : ""}</div></div>` : `<p>Aucune lecture ce mois-ci.</p>`}
   <p class="tag">Depuis l'installation : ${esc(usd(conso.total))} pour ${conso.nTotal} lecture${conso.nTotal > 1 ? "s" : ""}${conso.dernier ? ` · dernière : ${esc(usd(conso.dernier.c))} (${esc(conso.dernier.quoi)}, ${esc(new Date(conso.dernier.d).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}))})` : ""}.</p>
@@ -196,6 +198,10 @@ document.addEventListener("click", async e => {
     case "testkey": testKey(b); break;
     case "sharekey": { const link = keyLink(); if (navigator.share) navigator.share({title: "Mes recettes", text: "Ouvre ce lien dans Chrome pour installer l'appli de recettes :", url: link}).catch(() => {}); else copyLink(link); break; }
     case "copykey": copyLink(keyLink()); break;
+    case "logout": unlocked = false; lock.until = 0; await setPut("lock", lock); apiKey = ""; st.view = "liste"; render(); break;
+    case "removelock": lock = null; await setPut("lock", null); render(); toast("Protection retirée."); break;
+    case "resetlock": if (b.dataset.sure) { lock = null; unlocked = true; apiKey = ""; await setPut("lock", null); await setPut("apiKey", ""); render(); toast("Protection retirée. Remets la clé dans Réglages."); }
+      else { b.dataset.sure = "1"; b.textContent = "Confirmer : effacer la clé"; b.classList.add("pri"); } break;
     case "export": exportBackup(); break;
     case "import": $("fBackup").click(); break;
   }
@@ -354,6 +360,49 @@ async function testKey(b) {
   b.disabled = false;
 }
 
+/* ---------- connexion (identifiant + mot de passe, vérifiés sur le téléphone) ---------- */
+let lock = null, unlocked = false;
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function hashPwd(id, pwd, salt) {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(id.trim().toLowerCase() + "\n" + pwd), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(salt), iterations: 300000}, k, 256));
+}
+function vLogin() {
+  return `<div style="max-width:420px;margin:30px auto"><h2 style="font-size:30px">Connexion</h2>
+  <form id="loginF"><label for="lId">Identifiant</label><input id="lId" autocomplete="username" autocapitalize="none" required>
+  <label for="lPw">Mot de passe</label><input id="lPw" type="password" autocomplete="current-password" required>
+  <label style="display:flex;gap:10px;align-items:center;color:var(--ink)"><input id="lRem" type="checkbox" style="width:24px;min-height:24px"> Rester connecté 30 jours sur ce téléphone</label>
+  <button class="pri" style="width:100%;margin-top:14px">Se connecter</button></form><div id="lMsg"></div>
+  <details><summary>Mot de passe oublié ?</summary><p>Tu peux retirer la protection. Les recettes sont gardées, mais la clé Claude est effacée de ce téléphone : il faudra la remettre (ou rouvrir le lien de partage).</p><button class="ghost" data-a="resetlock" id="resetlock">Retirer la protection et effacer la clé</button></details></div>`;
+}
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  if (e.target.id === "loginF") {
+    const h = await hashPwd($("lId").value, $("lPw").value, lock.salt);
+    if (h !== lock.hash) { $("lMsg").innerHTML = `<div class="msg err">Identifiant ou mot de passe incorrect.</div>`; $("lPw").value = ""; return; }
+    unlocked = true; if ($("lRem").checked) { lock.until = Date.now() + 30 * 864e5; await setPut("lock", lock); }
+    apiKey = (await setGet("apiKey")) || ""; render();
+  }
+  if (e.target.id === "lockF") {
+    const id = $("nId").value.trim(), p1 = $("nPw").value, p2 = $("nPw2").value;
+    if (!id || p1.length < 6) { $("lockMsg").innerHTML = `<div class="msg err">Choisis un identifiant et un mot de passe d'au moins 6 caractères.</div>`; return; }
+    if (p1 !== p2) { $("lockMsg").innerHTML = `<div class="msg err">Les deux mots de passe ne sont pas identiques.</div>`; return; }
+    const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+    lock = {salt, hash: await hashPwd(id, p1, salt), until: 0}; await setPut("lock", lock);
+    render(); toast("Protection activée. L'identifiant sera demandé à chaque ouverture.");
+  }
+});
+function vLockSettings() {
+  return `<h2 style="font-size:26px;margin-top:30px">Protection</h2>
+  ${lock ? `<p>L'appli demande un identifiant et un mot de passe à chaque ouverture sur ce téléphone.</p>
+    <div class="row"><button data-a="logout">Se déconnecter maintenant</button><button class="ghost" data-a="removelock">Retirer la protection</button></div>`
+  : `<p>Demande un identifiant et un mot de passe à chaque ouverture de l'appli sur ce téléphone.</p>
+    <form id="lockF"><label for="nId">Identifiant</label><input id="nId" autocomplete="username" autocapitalize="none">
+    <label for="nPw">Mot de passe (6 caractères minimum)</label><input id="nPw" type="password" autocomplete="new-password">
+    <label for="nPw2">Répète le mot de passe</label><input id="nPw2" type="password" autocomplete="new-password">
+    <button class="pri" style="margin-top:12px">Activer la protection</button></form><div id="lockMsg"></div>`}`;
+}
+
 /* ---------- lien avec clé (la clé reste dans la partie # du lien, jamais envoyée au serveur) ---------- */
 function keyLink() { return location.origin + location.pathname + "#cle=" + encodeURIComponent(apiKey); }
 async function copyLink(link) {
@@ -364,7 +413,7 @@ async function keyFromLink() {
   const m = location.hash.match(/^#cle=(.+)$/); if (!m) return;
   history.replaceState(null, "", location.pathname);
   const k = decodeURIComponent(m[1]).trim(); if (!/^sk-ant-/.test(k)) return;
-  apiKey = k; await setPut("apiKey", k); toast("Clé installée. Tout est prêt.");
+  await setPut("apiKey", k); if (unlocked) apiKey = k; toast("Clé installée. Tout est prêt.");
 }
 
 /* ---------- sauvegarde ---------- */
@@ -393,7 +442,8 @@ $("fGal").addEventListener("change", e => { onPhotos(e.target.files); e.target.v
 $("fDoc").addEventListener("change", e => { onDoc(e.target.files[0]); e.target.value = ""; });
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
-  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || ""; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
+  idb = await openDb(); recettes = await dbAll(); lock = (await setGet("lock")) || null; unlocked = !lock || lock.until > Date.now();
+  apiKey = unlocked ? (await setGet("apiKey")) || "" : ""; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
   navigator.storage?.persist?.().catch(() => {});
 } catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
 render();
