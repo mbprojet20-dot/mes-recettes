@@ -1,0 +1,360 @@
+// Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
+const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
+const MODEL = "claude-opus-5-5";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+
+/* ---------- stockage IndexedDB ---------- */
+let idb;
+function openDb() {
+  return new Promise((ok, ko) => {
+    const r = indexedDB.open("mes-recettes", 1);
+    r.onupgradeneeded = () => { const d = r.result; d.createObjectStore("recettes", {keyPath: "id"}); d.createObjectStore("photos"); d.createObjectStore("reglages"); };
+    r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+  });
+}
+function tx(store, mode, fn) {
+  return new Promise((ok, ko) => {
+    const t = idb.transaction(store, mode); const s = t.objectStore(store); const res = fn(s);
+    t.oncomplete = () => ok(res?.result); t.onerror = () => ko(t.error);
+  });
+}
+const dbAll = () => tx("recettes", "readonly", s => s.getAll());
+const dbPut = r => tx("recettes", "readwrite", s => s.put(r));
+const dbDel = id => tx("recettes", "readwrite", s => s.delete(id));
+const photoGet = id => tx("photos", "readonly", s => s.get(id));
+const photoPut = (id, b) => tx("photos", "readwrite", s => s.put(b, id));
+const photoDel = id => tx("photos", "readwrite", s => s.delete(id));
+const setGet = k => tx("reglages", "readonly", s => s.get(k));
+const setPut = (k, v) => tx("reglages", "readwrite", s => s.put(v, k));
+
+/* ---------- état ---------- */
+let recettes = [], apiKey = "";
+let st = {view: "liste", id: null, cat: "Toutes", q: "", cv: {}, draft: null, queue: []};
+let importMsg = null, photoUrl = null;
+
+/* ---------- quantités ---------- */
+function num(v) { if (v == null || v === "") return null; const s = String(v).trim().replace(",", ".");
+  const f = s.match(/^(\d+)\s*\/\s*(\d+)$/); if (f) return +f[1] / +f[2];
+  const m = s.match(/^(\d+)\s+(\d+)\s*\/\s*(\d+)$/); if (m) return +m[1] + +m[2] / +m[3];
+  const n = parseFloat(s); return isFinite(n) ? n : null; }
+function fmtQ(q, u) { u = (u || "").trim(); const ul = u.toLowerCase();
+  if (ul === "g" && q >= 1000) { q /= 1000; u = "kg"; } else if (ul === "ml" && q >= 1000) { q /= 1000; u = "l"; }
+  else if (ul === "cl" && q >= 100) { q /= 100; u = "l"; } else if (ul === "kg" && q < 1) { q *= 1000; u = "g"; }
+  else if (ul === "l" && q < 1) { q *= 100; u = "cl"; }
+  const d = q >= 100 ? 0 : q >= 10 ? 1 : 2; return Number(q.toFixed(d)).toLocaleString("fr-FR") + (u ? " " + u : ""); }
+
+/* ---------- rendu ---------- */
+function render() {
+  const a = $("app"); $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
+  const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages"};
+  $("titre").textContent = titles[st.view];
+  a.innerHTML = st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
+  if (st.view === "fiche") showPhoto(st.id);
+  micUI();
+}
+function vListe() {
+  const q = st.q.toLowerCase(); const used = CATS.filter(c => recettes.some(r => r.cat === c));
+  const l = recettes.filter(r => (st.cat === "Toutes" || r.cat === st.cat) && (!q || (r.titre + " " + (r.ings || []).map(i => i.nom).join(" ")).toLowerCase().includes(q)))
+    .sort((a, b) => a.titre.localeCompare(b.titre, "fr"));
+  return `${!apiKey ? `<div class="msg err">Pour lire les photos et les fichiers, ajoute d'abord ta clé dans <a href="#" data-a="reglages">Réglages</a>.</div>` : ""}
+  <div class="big"><button class="pri" data-a="photo">Photo d'une recette</button><button data-a="doc">Importer un fichier</button></div>
+  <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button></div>
+  ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}</div>` : ""}
+  ${recettes.length ? `<label for="q">Rechercher une recette ou un ingrédient</label><input id="q" type="search" value="${esc(st.q)}" placeholder="ex. sauce, saumon…">
+  <div class="chips">${["Toutes", ...used].map(c => `<button data-cat="${esc(c)}" aria-pressed="${st.cat === c}">${esc(c)}</button>`).join("")}</div>
+  <ul class="list">${l.map(r => `<li><button data-open="${esc(r.id)}"><b>${esc(r.titre)}</b><span class="tag">${esc(r.cat)} · ${esc(r.portions)} couv.</span></button></li>`).join("") || '<li class="tag">Aucune recette trouvée.</li>'}</ul>
+  <p class="tag" style="margin-top:16px">${recettes.length} recette${recettes.length > 1 ? "s" : ""}</p>`
+  : `<div class="empty"><h2>Aucune recette pour l'instant</h2><p>Prends en photo une page de ton cahier, ou importe un PDF, un Word ou un Excel. La recette est lue et rangée toute seule, puis tu la vérifies.</p></div>`}`;
+}
+function vFiche() {
+  const r = recettes.find(x => x.id === st.id); if (!r) { st.view = "liste"; return vListe(); }
+  const n = st.cv[r.id] ?? r.portions; const k = n / (r.portions || 1);
+  return `<div class="fiche"><span class="tag">${esc(r.cat)}</span><h2>${esc(r.titre)}</h2>
+  <div class="couverts"><button data-a="moins" aria-label="Moins">−</button><input id="cv" type="number" inputmode="numeric" min="1" value="${n}" aria-label="Nombre de couverts"><button data-a="plus" aria-label="Plus">+</button><span>couverts<br><small>recette de base : ${esc(r.portions)}</small></span>
+  <div class="q">${[10, 20, 30, 50, 100].map(v => `<button data-cv="${v}">${v}</button>`).join("")}<button data-cv="${r.portions}">Base</button></div></div>
+  <table><tbody>${(r.ings || []).map(i => `<tr><td class="qt">${esc(i.q == null ? (i.u || "") : fmtQ(i.q * k, i.u))}</td><td>${esc(i.nom)}</td></tr>`).join("")}</tbody></table>
+  ${r.etapes?.length ? `<section><h3>Étapes</h3><ol class="et">${r.etapes.map(e => `<li>${esc(e)}</li>`).join("")}</ol></section>` : ""}
+  <section><h3>Notes</h3>${(r.notes || []).map((x, i) => `<div class="note">${esc(x.t)}<small>${esc(new Date(x.d).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}))} · <a href="#" data-dn="${i}">supprimer</a></small></div>`).join("")}
+  <label for="nn">Nouvelle note</label><textarea id="nn" placeholder="Écris ou dicte une note…"></textarea>
+  <div class="row" style="margin-top:8px"><button class="mic" id="mic" data-a="mic" data-on="false" hidden>Dicter</button><button class="ghost" data-a="fix" id="fix" hidden>Corriger le texte</button><button class="pri" data-a="addnote">Ajouter la note</button></div></section>
+  <details id="ph" hidden><summary>Voir la photo d'origine</summary><img id="phImg" class="photo" alt="Photo d'origine de la recette"></details>
+  <div class="row" style="margin-top:24px"><button data-a="edit">Modifier</button><button class="ghost" data-a="del" id="del">Supprimer</button></div></div>`;
+}
+function vEdit() {
+  const d = st.draft;
+  return `${d.src ? `<div class="msg">Lu automatiquement. Vérifie surtout les quantités, puis enregistre.${st.queue.length ? ` Encore ${st.queue.length} recette${st.queue.length > 1 ? "s" : ""} trouvée${st.queue.length > 1 ? "s" : ""} après celle-ci.` : ""}</div>` : ""}
+  <label for="eT">Nom de la recette</label><input id="eT" value="${esc(d.titre)}">
+  <div class="row"><div style="flex:2"><label for="eC">Catégorie</label><select id="eC">${CATS.map(c => `<option ${c === d.cat ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+  <div style="flex:1"><label for="eP">Couverts de base</label><input id="eP" type="number" inputmode="numeric" min="1" value="${esc(d.portions)}"></div></div>
+  <label>Ingrédients (quantité, unité, produit)</label><div id="ings">${d.ings.map((i, n) => `<div class="ing"><input data-i="${n}" data-f="q" inputmode="decimal" value="${esc(i.q ?? "")}" aria-label="Quantité"><input data-i="${n}" data-f="u" value="${esc(i.u)}" aria-label="Unité"><input data-i="${n}" data-f="nom" value="${esc(i.nom)}" aria-label="Produit"><button data-rmi="${n}" aria-label="Retirer">✕</button></div>`).join("")}</div>
+  <button class="ghost" data-a="addi">Ajouter un ingrédient</button>
+  <label for="eE">Étapes (une par ligne)</label><textarea id="eE" style="min-height:180px">${esc(d.etapes.join("\n"))}</textarea>
+  ${d.photoTmp ? `<details open><summary>Photo d'origine</summary><img class="photo" src="${d.photoTmp}" alt="Photo d'origine"></details>` : ""}
+  <div class="bar row"><button class="pri" data-a="save">Enregistrer</button><button class="ghost" data-a="cancel">${st.queue.length ? "Passer" : "Annuler"}</button></div>`;
+}
+function vReglages() {
+  return `<h2 style="font-size:26px">Clé Claude</h2>
+  <p>La lecture des photos, des fichiers et la correction des notes passent par Claude. Il faut une clé personnelle, qui reste uniquement sur ce téléphone.</p>
+  <ol class="help"><li>Va sur <a href="https://platform.claude.com" target="_blank" rel="noopener">platform.claude.com</a> et crée un compte.</li><li>Dans « Billing », ajoute un peu de crédit (5 € suffisent pour des centaines de recettes).</li><li>Dans « API keys », crée une clé et colle-la ici.</li></ol>
+  <label for="key">Clé (commence par sk-ant-)</label><input id="key" type="password" autocomplete="off" value="${esc(apiKey)}" placeholder="sk-ant-…">
+  <div class="row" style="margin-top:10px"><button class="pri" data-a="savekey">Enregistrer la clé</button><button class="ghost" data-a="testkey">Tester</button></div>
+  <div id="keyMsg"></div>
+  <h2 style="font-size:26px;margin-top:30px">Sauvegarde</h2>
+  <p>Les recettes sont gardées sur ce téléphone. Fais une sauvegarde de temps en temps (par exemple dans Google Drive) pour ne rien perdre si tu changes de téléphone.</p>
+  <div class="row"><button data-a="export">Télécharger une sauvegarde</button><button class="ghost" data-a="import">Restaurer une sauvegarde</button></div>
+  <p class="tag" style="margin-top:24px">Pour installer l'appli : menu ⋮ de Chrome, puis « Ajouter à l'écran d'accueil » ou « Installer l'application ».</p>`;
+}
+async function showPhoto(id) {
+  const r = recettes.find(x => x.id === id); if (!r?.photo) return;
+  const b = await photoGet(id).catch(() => null); if (!b || st.id !== id || !$("ph")) return;
+  if (photoUrl) URL.revokeObjectURL(photoUrl); photoUrl = URL.createObjectURL(b);
+  $("phImg").src = photoUrl; $("ph").hidden = false;
+}
+
+/* ---------- brouillon ---------- */
+const blank = () => ({id: uid(), titre: "", cat: "Plats", portions: 4, ings: [{q: null, u: "", nom: ""}], etapes: [], notes: []});
+function readDraft() {
+  const d = st.draft; if (!$("eT")) return d;
+  d.titre = $("eT").value.trim(); d.cat = $("eC").value; d.portions = Math.max(1, num($("eP").value) || 1);
+  document.querySelectorAll("#ings input").forEach(e => { const i = +e.dataset.i, f = e.dataset.f; d.ings[i][f] = f === "q" ? num(e.value) : e.value; });
+  d.etapes = $("eE").value.split("\n").map(s => s.trim()).filter(Boolean); return d;
+}
+function nextInQueue() { if (st.queue.length) { st.draft = st.queue.shift(); st.view = "edit"; } else { st.draft = null; } }
+
+/* ---------- événements ---------- */
+let delArm = false;
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button,a[data-dn],a[data-a]"); if (!b) return;
+  if (b.tagName === "A") e.preventDefault();
+  const a = b.dataset.a;
+  if (b.dataset.dn != null) { const r = recettes.find(x => x.id === st.id); r.notes.splice(+b.dataset.dn, 1); await save(r); return; }
+  if (b.dataset.open) { st.view = "fiche"; st.id = b.dataset.open; render(); scrollTo(0, 0); return; }
+  if (b.dataset.cat) { st.cat = b.dataset.cat; render(); return; }
+  if (b.dataset.cv) { st.cv[st.id] = +b.dataset.cv; render(); return; }
+  if (b.dataset.rmi != null) { readDraft(); st.draft.ings.splice(+b.dataset.rmi, 1); render(); return; }
+  if (b.id === "retour") { stopMic(); st.view = st.view === "edit" && recettes.some(r => r.id === st.draft?.id) ? "fiche" : "liste"; if (st.view === "liste") { st.draft = null; st.queue = []; } render(); return; }
+  if (b.id === "reglages") { st.view = "reglages"; render(); return; }
+  if (b.id === "toastBtn") { undo?.(); hideToast(); return; }
+  const r = recettes.find(x => x.id === st.id);
+  switch (a) {
+    case "reglages": st.view = "reglages"; render(); break;
+    case "photo": $("fPhoto").click(); break;
+    case "gal": $("fGal").click(); break;
+    case "doc": $("fDoc").click(); break;
+    case "new": st.draft = blank(); st.view = "edit"; render(); break;
+    case "moins": case "plus": st.cv[r.id] = Math.max(1, (st.cv[r.id] ?? r.portions) + (a === "plus" ? 1 : -1)); render(); break;
+    case "edit": st.draft = structuredClone(r); st.view = "edit"; render(); break;
+    case "del":
+      if (!delArm) { delArm = true; b.textContent = "Confirmer la suppression"; b.classList.add("pri");
+        setTimeout(() => { delArm = false; const d = $("del"); if (d) { d.textContent = "Supprimer"; d.classList.remove("pri"); } }, 4000); }
+      else { delArm = false; const copy = structuredClone(r); const ph = r.photo ? await photoGet(r.id).catch(() => null) : null;
+        recettes = recettes.filter(x => x.id !== r.id); await dbDel(r.id); if (ph) await photoDel(r.id);
+        st.view = "liste"; render(); toast("Recette supprimée.", async () => { if (ph) await photoPut(copy.id, ph); await save(copy); }); }
+      break;
+    case "addi": readDraft(); st.draft.ings.push({q: null, u: "", nom: ""}); render(); document.querySelector(`#ings [data-i="${st.draft.ings.length - 1}"]`)?.focus(); break;
+    case "save": {
+      const d = readDraft(); if (!d.titre) { $("eT").focus(); toast("Donne un nom à la recette."); break; }
+      d.ings = d.ings.filter(i => i.nom.trim() || i.q != null);
+      if (d.photoBlob) { await photoPut(d.id, d.photoBlob); d.photo = true; }
+      if (d.photoTmp) URL.revokeObjectURL(d.photoTmp);
+      delete d.src; delete d.photoBlob; delete d.photoTmp; d.notes ||= [];
+      await save(d, false); st.id = d.id; st.view = "fiche"; nextInQueue(); render(); scrollTo(0, 0);
+      toast("Recette enregistrée."); break;
+    }
+    case "cancel": if (st.draft?.photoTmp && !st.queue.some(q => q.photoTmp === st.draft.photoTmp)) URL.revokeObjectURL(st.draft.photoTmp);
+      st.view = recettes.some(x => x.id === st.draft?.id) ? "fiche" : "liste"; nextInQueue(); render(); break;
+    case "addnote": { stopMic(); const t = $("nn").value.trim(); if (!t) break; r.notes ||= []; r.notes.push({t, d: Date.now()}); await save(r); break; }
+    case "mic": toggleMic(); break;
+    case "fix": fixNote(b); break;
+    case "savekey": apiKey = $("key").value.trim(); await setPut("apiKey", apiKey); $("keyMsg").innerHTML = `<div class="msg">Clé enregistrée sur ce téléphone.</div>`; break;
+    case "testkey": testKey(b); break;
+    case "export": exportBackup(); break;
+    case "import": $("fBackup").click(); break;
+  }
+});
+document.addEventListener("input", e => {
+  if (e.target.id === "q") { st.q = e.target.value; const p = e.target.selectionStart; render(); $("q").focus(); $("q").setSelectionRange(p, p); }
+  if (e.target.id === "cv") { const n = num(e.target.value); if (n && n > 0) { st.cv[st.id] = n; render(); const c = $("cv"); c.focus(); } }
+  if (e.target.id === "nn") micUI();
+});
+async function save(r, rerender = true) {
+  r.maj = Date.now(); const i = recettes.findIndex(x => x.id === r.id); if (i < 0) recettes.push(r); else recettes[i] = r;
+  try { await dbPut(r); } catch { toast("Échec de l'enregistrement. Le téléphone est peut-être plein."); }
+  if (rerender) render();
+}
+let undo = null, tt;
+function toast(t, u) { undo = u || null; $("toastTxt").textContent = t; $("toastBtn").hidden = !u; $("toast").hidden = false; clearTimeout(tt); tt = setTimeout(hideToast, 6000); }
+function hideToast() { $("toast").hidden = true; undo = null; }
+
+/* ---------- dictée (reconnaissance vocale de Chrome) ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let rec = null, listening = false, base = "";
+function micUI() {
+  const m = $("mic"); if (m) { m.hidden = !SR; m.dataset.on = listening; m.textContent = listening ? "Arrêter la dictée" : "Dicter"; }
+  const f = $("fix"); if (f) f.hidden = !apiKey || !$("nn")?.value.trim();
+}
+function toggleMic() {
+  if (!SR) return; if (listening) { stopMic(); return; }
+  base = $("nn").value; if (base && !/\s$/.test(base)) base += " ";
+  rec = new SR(); rec.lang = "fr-FR"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 1;
+  let finals = "";
+  rec.onresult = ev => { let interim = ""; for (let i = ev.resultIndex; i < ev.results.length; i++) { const t = ev.results[i][0].transcript;
+      if (ev.results[i].isFinal) finals += t.trim() + " "; else interim += t; }
+    const n = $("nn"); if (n) n.value = base + finals + interim; };
+  rec.onend = () => { if (listening) { base = ($("nn")?.value || "").replace(/\s*$/, " "); finals = ""; try { rec.start(); } catch { listening = false; micUI(); } } else micUI(); };
+  rec.onerror = ev => { if (ev.error === "not-allowed" || ev.error === "service-not-allowed") { listening = false; toast("Autorise le micro pour Chrome dans les réglages du téléphone."); micUI(); } };
+  try { rec.start(); listening = true; } catch { listening = false; }
+  micUI();
+}
+function stopMic() { listening = false; try { rec?.stop(); } catch {} micUI(); }
+
+/* ---------- Claude ---------- */
+let AnthropicCls = null;
+async function client() {
+  if (!apiKey) throw {fr: "Ajoute d'abord ta clé dans Réglages."};
+  if (!navigator.onLine) throw {fr: "Pas de connexion internet. La lecture automatique a besoin du réseau."};
+  AnthropicCls ||= (await import("./vendor/anthropic.js")).default;
+  return new AnthropicCls({apiKey, dangerouslyAllowBrowser: true, maxRetries: 2});
+}
+function errFr(err) {
+  if (err?.fr) return err.fr; const s = err?.status;
+  if (s === 401) return "La clé n'est pas valide. Vérifie-la dans Réglages.";
+  if (s === 402 || /credit balance/i.test(err?.message || "")) return "Plus de crédit sur le compte Claude. Ajoute du crédit sur platform.claude.com.";
+  if (s === 429) return "Trop de demandes d'un coup. Réessaie dans une minute.";
+  if (s === 413) return "Fichier trop gros. Essaie avec moins de pages.";
+  if (s >= 500) return "Le service Claude est momentanément indisponible. Réessaie un peu plus tard.";
+  return "La lecture a échoué. Vérifie la connexion et réessaie.";
+}
+async function ask(content, schema, effort = "high") {
+  const c = await client();
+  const params = {model: MODEL, max_tokens: 16000, output_config: {effort, format: {type: "json_schema", schema}}, messages: [{role: "user", content}]};
+  let res;
+  try { res = await c.beta.messages.create({...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default"}); }
+  catch (err) { if (err?.status === 400 && /fallback/i.test(err?.message || "")) res = await c.messages.create(params); else throw err; }
+  if (res.stop_reason === "refusal") throw {fr: "Claude n'a pas pu lire ce document. Essaie avec une autre photo."};
+  if (res.stop_reason === "max_tokens") throw {fr: "Le document est trop long pour être lu d'un coup. Essaie page par page."};
+  const txt = res.content.filter(b => b.type === "text").map(b => b.text).join("");
+  return JSON.parse(txt);
+}
+const RECIPE_SCHEMA = {type: "object", additionalProperties: false, required: ["recettes"], properties: {recettes: {type: "array", items: {
+  type: "object", additionalProperties: false, required: ["titre", "categorie", "portions", "ingredients", "etapes", "remarques"],
+  properties: {titre: {type: "string"}, categorie: {type: "string", enum: CATS}, portions: {type: "integer"},
+    ingredients: {type: "array", items: {type: "object", additionalProperties: false, required: ["quantite", "unite", "nom"],
+      properties: {quantite: {type: "string"}, unite: {type: "string"}, nom: {type: "string"}}}},
+    etapes: {type: "array", items: {type: "string"}}, remarques: {type: "string"}}}}}};
+const PROMPT = `Tu transcris des recettes de cuisine professionnelle d'un chef de restaurant, le plus souvent écrites à la main en français dans un cahier, avec des abréviations de cuisine (cs = cuillère à soupe, cc = cuillère à café, qs = quantité suffisante, pincée, botte, gousse, feuille de gélatine…).
+
+Règles :
+- Transcris fidèlement, sans rien inventer ni « améliorer ». Si un mot ou un chiffre est illisible, écris [illisible] à sa place plutôt que de deviner.
+- Pour chaque ingrédient : "quantite" contient seulement le nombre tel qu'écrit (par exemple "250", "1,5", "1/2"), ou "" s'il n'y en a pas ; "unite" l'unité (g, kg, ml, cl, l, pièce, cs, cc, botte, pincée…) ou "" ; "nom" le produit avec sa précision (par exemple "beurre doux en dés").
+- "portions" est le nombre de couverts ou de personnes indiqué ; mets 4 s'il n'est pas indiqué, et signale-le dans "remarques".
+- "etapes" reprend la méthode, une étape par élément, dans l'ordre.
+- "remarques" contient les annotations en marge, les astuces, les températures ou temps à retenir, et tout doute de lecture ; "" sinon.
+- Si la page contient plusieurs recettes distinctes, renvoie-les toutes dans "recettes". S'il n'y a aucune recette, renvoie une liste vide.`;
+
+function toDrafts(j, src, photoBlob) {
+  return (j.recettes || []).map((x, n) => {
+    const d = blank(); d.titre = x.titre || "Recette sans nom"; d.cat = CATS.includes(x.categorie) ? x.categorie : "Autres";
+    d.portions = Math.max(1, +x.portions || 4);
+    d.ings = (x.ingredients || []).map(i => ({q: num(i.quantite), u: i.unite || "", nom: i.nom || ""})); if (!d.ings.length) d.ings = [{q: null, u: "", nom: ""}];
+    d.etapes = (x.etapes || []).filter(Boolean); if (x.remarques) d.notes = [{t: x.remarques, d: Date.now()}]; d.src = src;
+    if (photoBlob) { d.photoBlob = photoBlob; d.photoTmp = URL.createObjectURL(photoBlob); }
+    return d;
+  });
+}
+function openDrafts(list) {
+  if (!list.length) { setMsg("Aucune recette trouvée dans ce document.", false, true); return; }
+  setMsg(null); st.queue = list.slice(1); st.draft = list[0]; st.view = "edit"; render(); scrollTo(0, 0);
+}
+function setMsg(t, busy, err) { importMsg = t ? {t, busy, err} : null; if (st.view === "liste") render(); }
+const b64 = blob => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = ko; r.readAsDataURL(blob); });
+function shrink(blob, max = 2000) {
+  return new Promise((ok, ko) => { const img = new Image(); const u = URL.createObjectURL(blob);
+    img.onload = () => { const s = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement("canvas");
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : ko(), "image/jpeg", .88); };
+    img.onerror = () => { URL.revokeObjectURL(u); ko(); }; img.src = u; });
+}
+async function onPhotos(files) {
+  files = [...files]; if (!files.length) return;
+  setMsg(`Lecture de ${files.length > 1 ? files.length + " photos" : "la photo"}… (environ 20 à 40 secondes)`, true);
+  try {
+    const imgs = await Promise.all(files.map(f => shrink(f)));
+    const content = [];
+    for (const [i, im] of imgs.entries()) { if (imgs.length > 1) content.push({type: "text", text: `Page ${i + 1} :`}); content.push({type: "image", source: {type: "base64", media_type: "image/jpeg", data: await b64(im)}}); }
+    content.push({type: "text", text: PROMPT + (imgs.length > 1 ? "\n\nCes photos sont des pages successives : une recette peut continuer d'une page à l'autre." : "")});
+    const j = await ask(content, RECIPE_SCHEMA);
+    openDrafts(toDrafts(j, "photo", imgs[0]));
+  } catch (err) { setMsg(errFr(err), false, true); }
+}
+const libs = {};
+const lib = src => libs[src] ??= new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => { delete libs[src]; ko({fr: "Impossible de charger le lecteur de fichiers. Vérifie la connexion."}); }; document.head.appendChild(s); });
+async function onDoc(f) {
+  if (!f) return; const n = f.name.toLowerCase(); setMsg(`Lecture de « ${f.name} »… (environ 20 à 40 secondes)`, true);
+  try {
+    let content;
+    if (n.endsWith(".pdf")) { if (f.size > 25e6) throw {fr: "PDF trop gros (plus de 25 Mo). Coupe-le en plusieurs fichiers."};
+      content = [{type: "document", source: {type: "base64", media_type: "application/pdf", data: await b64(f)}}, {type: "text", text: PROMPT}]; }
+    else {
+      const buf = await f.arrayBuffer(); let text;
+      if (n.endsWith(".docx")) { await lib("vendor/mammoth.browser.min.js"); text = (await mammoth.extractRawText({arrayBuffer: buf})).value; }
+      else if (/\.(xlsx?|csv)$/.test(n)) { await lib("vendor/xlsx.full.min.js"); const wb = XLSX.read(buf); text = wb.SheetNames.map(s => "Feuille " + s + " :\n" + XLSX.utils.sheet_to_csv(wb.Sheets[s])).join("\n\n"); }
+      else if (n.endsWith(".doc")) throw {fr: "Les anciens fichiers .doc ne sont pas lus. Enregistre-le en .docx ou en PDF."};
+      else text = new TextDecoder().decode(buf);
+      if (!text.trim()) throw {fr: "Ce fichier semble vide."};
+      content = [{type: "text", text: PROMPT + "\n\nContenu du document :\n<document>\n" + text + "\n</document>"}];
+    }
+    openDrafts(toDrafts(await ask(content, RECIPE_SCHEMA), "fichier"));
+  } catch (err) { setMsg(errFr(err), false, true); }
+}
+async function fixNote(b) {
+  const t = $("nn").value.trim(); if (!t) return; stopMic(); b.disabled = true; b.textContent = "Correction…";
+  try {
+    const r = recettes.find(x => x.id === st.id);
+    const j = await ask([{type: "text", text: `Voici une note dictée à voix haute par un chef, à propos de sa recette « ${r?.titre || ""} ». La reconnaissance vocale a pu mal comprendre des termes de cuisine. Corrige uniquement les erreurs de reconnaissance, l'orthographe et la ponctuation ; garde exactement le sens et le style, n'ajoute rien.\n\nIngrédients de la recette, pour t'aider : ${(r?.ings || []).map(i => i.nom).join(", ")}\n\nNote :\n${t}`}],
+      {type: "object", additionalProperties: false, required: ["texte"], properties: {texte: {type: "string"}}}, "low");
+    if ($("nn")) $("nn").value = j.texte;
+  } catch (err) { toast(errFr(err)); }
+  b.disabled = false; b.textContent = "Corriger le texte";
+}
+async function testKey(b) {
+  apiKey = $("key").value.trim(); b.disabled = true; $("keyMsg").innerHTML = `<div class="msg busy"><div class="spin"></div>Test en cours…</div>`;
+  try { const c = await client(); await c.messages.create({model: MODEL, max_tokens: 16, output_config: {effort: "low"}, messages: [{role: "user", content: "Réponds OK."}]});
+    await setPut("apiKey", apiKey); $("keyMsg").innerHTML = `<div class="msg">La clé fonctionne et elle est enregistrée.</div>`; }
+  catch (err) { $("keyMsg").innerHTML = `<div class="msg err">${esc(errFr(err))}</div>`; }
+  b.disabled = false;
+}
+
+/* ---------- sauvegarde ---------- */
+async function exportBackup() {
+  const photos = {};
+  for (const r of recettes) if (r.photo) { const p = await photoGet(r.id).catch(() => null); if (p) photos[r.id] = await b64(p); }
+  const blob = new Blob([JSON.stringify({app: "mes-recettes", version: 1, date: new Date().toISOString(), recettes, photos})], {type: "application/json"});
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  const d = new Date(); a.download = `recettes-${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}.json`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Sauvegarde de ${recettes.length} recettes téléchargée.`);
+}
+async function importBackup(f) {
+  if (!f) return;
+  try { const j = JSON.parse(await f.text()); if (j.app !== "mes-recettes" || !Array.isArray(j.recettes)) throw 0;
+    let n = 0; for (const r of j.recettes) { if (!r?.id || !r.titre) continue;
+      if (j.photos?.[r.id]) { const bin = atob(j.photos[r.id]); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); await photoPut(r.id, new Blob([u], {type: "image/jpeg"})); }
+      await dbPut(r); n++; }
+    recettes = await dbAll(); render(); toast(`${n} recettes restaurées.`); }
+  catch { toast("Ce fichier n'est pas une sauvegarde de l'appli."); }
+}
+
+/* ---------- démarrage ---------- */
+$("fPhoto").addEventListener("change", e => { onPhotos(e.target.files); e.target.value = ""; });
+$("fGal").addEventListener("change", e => { onPhotos(e.target.files); e.target.value = ""; });
+$("fDoc").addEventListener("change", e => { onDoc(e.target.files[0]); e.target.value = ""; });
+$("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
+try {
+  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || "";
+  navigator.storage?.persist?.().catch(() => {});
+} catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
+render();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

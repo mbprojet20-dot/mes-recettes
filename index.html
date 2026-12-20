@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes recettes</title>
+<meta name="theme-color" content="#22272d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="in"><button id="retour" class="hb" hidden aria-label="Retour">‹ Retour</button><h1 id="titre">Mes recettes</h1><button id="reglages" class="hb" aria-label="Réglages">Réglages</button></div></header>
+<main id="app"><p class="tag">Chargement…</p></main>
+<div class="toast" id="toast" hidden><span id="toastTxt"></span><button id="toastBtn">Annuler</button></div>
+<input type="file" id="fPhoto" accept="image/*" capture="environment" hidden>
+<input type="file" id="fGal" accept="image/*" multiple hidden>
+<input type="file" id="fDoc" accept=".pdf,.docx,.xls,.xlsx,.csv,.txt,application/pdf" hidden>
+<input type="file" id="fBackup" accept=".json,application/json" hidden>
+<script type="module" src="app.js"></script>
+</body>
+</html>
