@@ -65,9 +65,9 @@ function fmtQ(q, u) { u = (u || "").trim(); const ul = u.toLowerCase();
 function render() {
   const a = $("app");
   if (lock && !unlocked) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vLogin(); return; } $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
-  const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages"};
+  const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages", travail: "Fiche technique"};
   $("titre").textContent = titles[st.view];
-  a.innerHTML = st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
+  a.innerHTML = st.view === "travail" ? vTravail() : st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
   if (st.view === "fiche") showPhoto(st.id);
   micUI();
 }
@@ -98,7 +98,7 @@ function vFiche() {
   <label for="nn">Nouvelle note</label><textarea id="nn" placeholder="Écris ou dicte une note…"></textarea>
   <div class="row" style="margin-top:8px"><button class="mic" id="mic" data-a="mic" data-on="false" hidden>Dicter</button><button class="ghost" data-a="fix" id="fix" hidden>Corriger le texte</button><button class="pri" data-a="addnote">Ajouter la note</button></div></section>
   <details id="ph" hidden><summary>Voir la photo d'origine</summary><img id="phImg" class="photo" alt="Photo d'origine de la recette"></details>
-  <div class="row" style="margin-top:24px"><button class="pri" data-a="pdf" id="pdfBtn">Partager en PDF</button><button data-a="plat">${r.plat ? "Changer la photo du plat" : "Ajouter une photo du plat"}</button>${r.plat ? `<button class="ghost" data-a="rmplat">Retirer la photo</button>` : ""}</div>
+  <div class="row" style="margin-top:24px"><button class="pri" data-a="travail">Fiche de travail</button><button data-a="pdf" id="pdfBtn">Partager en PDF</button><button data-a="plat">${r.plat ? "Changer la photo du plat" : "Ajouter une photo du plat"}</button>${r.plat ? `<button class="ghost" data-a="rmplat">Retirer la photo</button>` : ""}</div>
   <div class="row" style="margin-top:10px"><button data-a="edit">Modifier</button><button class="ghost" data-a="del" id="del">Supprimer</button></div></div>`;
 }
 function vEdit() {
@@ -168,6 +168,7 @@ document.addEventListener("click", async e => {
   if (b.dataset.cat) { st.cat = b.dataset.cat; render(); return; }
   if (b.dataset.cv) { st.cv[st.id] = +b.dataset.cv; render(); return; }
   if (b.dataset.rmi != null) { readDraft(); st.draft.ings.splice(+b.dataset.rmi, 1); render(); return; }
+  if (b.id === "retour" && st.view === "travail") { st.view = "fiche"; render(); scrollTo(0, 0); return; }
   if (b.id === "retour") { stopMic(); st.view = st.view === "edit" && recettes.some(r => r.id === st.draft?.id) ? "fiche" : "liste"; if (st.view === "liste") { st.draft = null; st.queue = []; } render(); return; }
   if (b.id === "reglages") { st.view = "reglages"; render(); return; }
   if (b.id === "toastBtn") { undo?.(); hideToast(); return; }
@@ -208,6 +209,9 @@ document.addEventListener("click", async e => {
     case "sharekey": { const link = keyLink(); if (navigator.share) navigator.share({title: "Mes recettes", text: "Ouvre ce lien dans Chrome pour installer l'appli de recettes :", url: link}).catch(() => {}); else copyLink(link); break; }
     case "copykey": copyLink(keyLink()); break;
     case "micq": micSearch(b); break;
+    case "travail": st.view = "travail"; render(); scrollTo(0, 0); break;
+    case "ficheia": ficheIA(r, b); break;
+    case "fichepdf": ficheTechPdf(r, b); break;
     case "plat": $("fPlat").click(); break;
     case "rmplat": await photoDel("plat:" + r.id).catch(() => {}); delete r.plat; await save(r); break;
     case "pdf": sharePdf(r, b); break;
@@ -219,9 +223,19 @@ document.addEventListener("click", async e => {
     case "import": $("fBackup").click(); break;
   }
 });
+document.addEventListener("change", async e => {
+  if (st.view !== "travail") return; const t = e.target, r = recettes.find(x => x.id === st.id); if (!r) return;
+  const f = ficheDe(r);
+  if (t.dataset.px != null) { const i = r.ings[+t.dataset.px], bq = versBase(i.q ?? 0, i.u); const v = num(t.value);
+    if (bq) { const k = normNom(i.nom); if (v == null) delete merc[k]; else merc[k] = {p: v, u: bq.b}; await setPut("mercuriale", merc).catch(() => {}); } }
+  else if (t.dataset.al != null) { const a = t.dataset.al; f.allerg = t.checked ? [...new Set([...f.allerg, a])] : f.allerg.filter(x => x !== a); }
+  else if (t.dataset.ff) { f[t.dataset.ff] = t.type === "number" || t.tagName === "SELECT" ? (num(t.value) ?? f[t.dataset.ff]) : t.value; }
+  else return;
+  r.fiche = f; const y = scrollY; await save(r); scrollTo(0, y);
+});
 document.addEventListener("input", e => {
   if (e.target.id === "q") { st.q = e.target.value; const p = e.target.selectionStart; render(); $("q").focus(); $("q").setSelectionRange(p, p); }
-  if (e.target.id === "cv") { const n = num(e.target.value); if (n && n > 0) { st.cv[st.id] = n; render(); const c = $("cv"); c.focus(); } }
+  if (e.target.id === "cv") { const n = num(e.target.value); if (n && n > 0) { st.cv[st.id] = n; const y = scrollY; render(); const c = $("cv"); c.focus(); scrollTo(0, y); } }
   if (e.target.id === "nn") micUI();
 });
 async function save(r, rerender = true) {
@@ -439,6 +453,120 @@ async function keyFromLink() {
   await setPut("apiKey", k); if (unlocked) apiKey = k; toast("Clé installée. Tout est prêt.");
 }
 
+/* ---------- fiche de travail (fiche technique) ---------- */
+const ALLERG = ["Gluten", "Crustacés", "Œufs", "Poissons", "Arachides", "Soja", "Lait", "Fruits à coque", "Céleri", "Moutarde", "Sésame", "Sulfites", "Lupin", "Mollusques"];
+let merc = {};
+const normNom = n => String(n || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+function versBase(q, u) {
+  const ul = String(u || "").toLowerCase().trim().replace(/\.$/, "");
+  const t = {g: [1e-3, "kg"], gr: [1e-3, "kg"], kg: [1, "kg"], mg: [1e-6, "kg"], ml: [1e-3, "l"], cl: [1e-2, "l"], dl: [0.1, "l"], l: [1, "l"], litre: [1, "l"], litres: [1, "l"],
+    cs: [0.015, "l"], "c. à s": [0.015, "l"], cc: [0.005, "l"], "c. à c": [0.005, "l"], "": [1, "pièce"], p: [1, "pièce"], pc: [1, "pièce"], pce: [1, "pièce"], "pièce": [1, "pièce"], "pièces": [1, "pièce"],
+    u: [1, "pièce"], gousse: [1, "pièce"], gousses: [1, "pièce"], feuille: [1, "pièce"], feuilles: [1, "pièce"], botte: [1, "botte"], bottes: [1, "botte"]}[ul];
+  return t ? {v: q * t[0], b: t[1]} : null;
+}
+const ficheDe = r => ({coef: 3.5, tva: 10, allerg: [], tPrep: "", tCuis: "", materiel: "", conservation: "", dressage: "", ...(r.fiche || {})});
+const eur = v => v.toLocaleString("fr-FR", {style: "currency", currency: "EUR"});
+function calcFiche(r) {
+  const n = st.cv[r.id] ?? r.portions, k = n / (r.portions || 1), f = ficheDe(r);
+  let total = 0, manque = 0;
+  const lignes = (r.ings || []).map((i, idx) => {
+    const qs = i.q == null ? null : i.q * k, bq = qs == null ? null : versBase(qs, i.u), m = merc[normNom(i.nom)];
+    const cout = bq && m && m.u === bq.b ? bq.v * m.p : null; if (cout != null) total += cout; else if (qs != null && bq) manque++;
+    return {idx, i, qte: qs == null ? (i.u || "") : fmtQ(qs, i.u), unitePrix: bq?.b || null, prix: m && bq && m.u === bq.b ? m.p : null, cout};
+  });
+  const portion = total / n, ht = portion * f.coef, ttc = ht * (1 + f.tva / 100);
+  return {n, f, lignes, total, manque, portion, ht, ttc, ratio: ht ? portion / ht * 100 : 0};
+}
+function vTravail() {
+  const r = recettes.find(x => x.id === st.id); if (!r) { st.view = "liste"; return vListe(); }
+  const c = calcFiche(r), f = c.f;
+  return `<div class="fiche"><span class="tag">${esc(r.cat)} · fiche technique</span><h2>${esc(r.titre)}</h2>
+  <div class="couverts"><button data-a="moins" aria-label="Moins">−</button><input id="cv" type="number" inputmode="numeric" min="1" value="${c.n}" aria-label="Nombre de couverts"><button data-a="plus" aria-label="Plus">+</button><span>couverts<br><small>recette de base : ${esc(r.portions)}</small></span>
+  <div class="q">${[10, 20, 30, 50, 100].map(v => `<button data-cv="${v}">${v}</button>`).join("")}<button data-cv="${r.portions}">Base</button></div></div>
+  <h3 style="font-size:22px;margin:18px 0 4px">Produits et coûts</h3><p class="tag" style="margin:0 0 8px">Entre le prix d'achat HT une seule fois : il est réutilisé dans toutes les recettes.</p>
+  <div class="scroll"><table class="ft"><thead><tr><th>Produit</th><th>Quantité</th><th>Prix d'achat</th><th>Coût</th></tr></thead><tbody>
+  ${c.lignes.map(l => `<tr><td>${esc(l.i.nom)}</td><td class="qt">${esc(l.qte)}</td><td>${l.unitePrix ? `<div class="px"><input data-px="${l.idx}" inputmode="decimal" value="${l.prix == null ? "" : esc(String(l.prix).replace(".", ","))}" placeholder="0,00" aria-label="Prix de ${esc(l.i.nom)}"><span>€/${esc(l.unitePrix)}</span></div>` : `<span class="tag">—</span>`}</td><td class="qt">${l.cout == null ? "" : esc(eur(l.cout))}</td></tr>`).join("")}
+  </tbody></table></div>
+  ${c.manque ? `<p class="tag">${c.manque} produit${c.manque > 1 ? "s" : ""} sans prix : le coût est incomplet.</p>` : ""}
+  <div class="tot"><div><span>Coût matière total</span><b>${esc(eur(c.total))}</b></div><div><span>Coût par portion</span><b>${esc(eur(c.portion))}</b></div>
+  <div><span>Prix de vente HT conseillé</span><b>${esc(eur(c.ht))}</b></div><div><span>Prix de vente TTC</span><b class="acc">${esc(eur(c.ttc))}</b></div><div><span>Ratio matière</span><b>${c.ht ? c.ratio.toLocaleString("fr-FR", {maximumFractionDigits: 1}) + " %" : "—"}</b></div></div>
+  <div class="row"><div style="flex:1"><label for="fCoef">Coefficient</label><input id="fCoef" data-ff="coef" type="number" inputmode="decimal" step="0.1" min="1" value="${esc(f.coef)}"></div>
+  <div style="flex:1"><label for="fTva">TVA</label><select id="fTva" data-ff="tva">${[[10, "10 % (sur place)"], [5.5, "5,5 % (à emporter)"], [20, "20 % (alcool)"]].map(([v, l]) => `<option value="${v}" ${+f.tva === v ? "selected" : ""}>${l}</option>`).join("")}</select></div></div>
+  <section><h3>Infos de production</h3>
+  ${apiKey ? `<button class="ghost" data-a="ficheia" id="iaBtn">Remplir avec Claude (allergènes, temps, matériel…)</button>` : ""}
+  <div class="row"><div style="flex:1"><label for="fPrep">Temps de préparation</label><input id="fPrep" data-ff="tPrep" value="${esc(f.tPrep)}" placeholder="ex. 30 min"></div><div style="flex:1"><label for="fCuis">Temps de cuisson</label><input id="fCuis" data-ff="tCuis" value="${esc(f.tCuis)}" placeholder="ex. 1 h à 95 °C"></div></div>
+  <label for="fMat">Matériel</label><textarea id="fMat" data-ff="materiel" style="min-height:70px">${esc(f.materiel)}</textarea>
+  <label for="fDre">Dressage</label><textarea id="fDre" data-ff="dressage" style="min-height:70px">${esc(f.dressage)}</textarea>
+  <label for="fCons">Conservation</label><input id="fCons" data-ff="conservation" value="${esc(f.conservation)}" placeholder="ex. 48 h au froid positif, filmé">
+  <label>Allergènes</label><div class="al">${ALLERG.map(a => `<label><input type="checkbox" data-al="${esc(a)}" ${f.allerg.includes(a) ? "checked" : ""}> ${esc(a)}</label>`).join("")}</div></section>
+  ${r.etapes?.length ? `<section><h3>Méthode</h3><ol class="et">${r.etapes.map(e => `<li>${esc(e)}</li>`).join("")}</ol></section>` : ""}
+  <div class="row" style="margin-top:24px"><button class="pri" data-a="fichepdf">Fiche technique en PDF</button></div></div>`;
+}
+async function ficheIA(r, b) {
+  b.disabled = true; const old = b.textContent; b.textContent = "Claude réfléchit…";
+  try {
+    const j = await ask([{type: "text", text: `Tu aides un chef de restaurant à remplir la fiche technique de sa recette. Réponds en français, de façon brève et professionnelle (style fiche technique). Ne modifie pas la recette.
+Allergènes : coche uniquement ceux réellement présents d'après les ingrédients (liste réglementaire européenne).
+Temps : estime-les d'après la méthode si rien n'est indiqué. Matériel : liste courte du matériel de cuisine pro nécessaire. Dressage : une ou deux phrases. Conservation : durée et mode conseillés.
+
+Recette « ${r.titre} » pour ${r.portions} couverts.
+Ingrédients : ${(r.ings || []).map(i => [i.q, i.u, i.nom].filter(x => x != null && x !== "").join(" ")).join(" ; ")}
+Méthode : ${(r.etapes || []).join(" / ")}
+Notes : ${(r.notes || []).map(n => n.t).join(" / ")}`}],
+      {type: "object", additionalProperties: false, required: ["allergenes", "temps_preparation", "temps_cuisson", "materiel", "dressage", "conservation"],
+        properties: {allergenes: {type: "array", items: {type: "string", enum: ALLERG}}, temps_preparation: {type: "string"}, temps_cuisson: {type: "string"}, materiel: {type: "string"}, dressage: {type: "string"}, conservation: {type: "string"}}}, "medium", "fiche technique");
+    const f = ficheDe(r);
+    f.allerg = [...new Set([...f.allerg, ...(j.allergenes || [])])];
+    f.tPrep ||= j.temps_preparation; f.tCuis ||= j.temps_cuisson; f.materiel ||= j.materiel; f.dressage ||= j.dressage; f.conservation ||= j.conservation;
+    r.fiche = f; await save(r); toast(`Fiche complétée (${usd(lastCost)}). Vérifie surtout les allergènes.`);
+  } catch (err) { toast(errFr(err)); const bb = $("iaBtn"); if (bb) { bb.disabled = false; bb.textContent = old; } }
+}
+async function partager(doc, name, title) {
+  const file = new File([doc.output("blob")], name, {type: "application/pdf"});
+  if (navigator.canShare?.({files: [file]})) { await navigator.share({files: [file], title}).catch(() => {}); }
+  else { const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("PDF téléchargé."); }
+}
+const nomFichier = (t, suffixe = "") => (t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase() || "recette") + suffixe + ".pdf";
+async function ficheTechPdf(r, b) {
+  b.disabled = true; const old = b.textContent; b.textContent = "Création du PDF…";
+  try {
+    await lib("vendor/jspdf.umd.min.js"); const {jsPDF} = window.jspdf;
+    const doc = new jsPDF({unit: "mm", format: "a4"}); const W = 210, M = 14, CW = W - 2 * M; let y = 0;
+    const c = calcFiche(r), f = c.f;
+    const page = h => { if (y + h > 297 - M) { doc.addPage(); y = M; } };
+    doc.setFillColor(34, 39, 45); doc.rect(0, 0, W, 30, "F"); doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(20);
+    doc.text(pdfTxt(doc.splitTextToSize(r.titre, CW - 50)[0]), M, 14); doc.setFontSize(10); doc.setFont("helvetica", "normal");
+    doc.text(pdfTxt(`FICHE TECHNIQUE · ${r.cat}`), M, 22); doc.text(pdfTxt(`${c.n} couverts`), W - M, 14, {align: "right"});
+    doc.text(new Date().toLocaleDateString("fr-FR"), W - M, 22, {align: "right"}); y = 40; doc.setTextColor(20);
+    // tableau
+    const cols = [M, M + 92, M + 128, M + 158]; const head = ["Produit", "Quantité", "Prix d'achat HT", "Coût"];
+    doc.setFillColor(243, 244, 246); doc.rect(M, y - 5, CW, 8, "F"); doc.setFont("helvetica", "bold"); doc.setFontSize(10);
+    head.forEach((h, i) => doc.text(pdfTxt(h), i === 0 ? cols[0] + 2 : (i === 3 ? W - M : cols[i]), y, i === 3 ? {align: "right"} : {})); y += 8;
+    doc.setFont("helvetica", "normal");
+    for (const l of c.lignes) { const ls = doc.splitTextToSize(pdfTxt(l.i.nom), 88); page(ls.length * 5 + 3);
+      doc.text(ls, cols[0] + 2, y); doc.setFont("helvetica", "bold"); doc.text(pdfTxt(l.qte), cols[1], y); doc.setFont("helvetica", "normal");
+      if (l.prix != null) doc.text(pdfTxt(`${eur(l.prix)} / ${l.unitePrix}`), cols[2], y);
+      if (l.cout != null) doc.text(pdfTxt(eur(l.cout)), W - M, y, {align: "right"});
+      y += ls.length * 5 + 1; doc.setDrawColor(227, 229, 232); doc.line(M, y - 2, W - M, y - 2); y += 2; }
+    // totaux
+    y += 4; page(40); const tot = [["Coût matière total", eur(c.total)], ["Coût par portion", eur(c.portion)], [`Prix de vente HT (coef. ${String(f.coef).replace(".", ",")})`, eur(c.ht)], [`Prix de vente TTC (TVA ${String(f.tva).replace(".", ",")} %)`, eur(c.ttc)], ["Ratio matière", c.ht ? c.ratio.toLocaleString("fr-FR", {maximumFractionDigits: 1}) + " %" : "-"]];
+    doc.setFontSize(11); for (const [k, v] of tot) { doc.text(pdfTxt(k), M + 92, y); doc.setFont("helvetica", "bold"); doc.text(pdfTxt(v), W - M, y, {align: "right"}); doc.setFont("helvetica", "normal"); y += 6; }
+    if (c.manque) { doc.setFontSize(9); doc.setTextColor(120); doc.text(pdfTxt(`${c.manque} produit(s) sans prix : coût incomplet.`), M + 92, y); doc.setTextColor(20); y += 5; }
+    // infos
+    const bloc = (titre, txt) => { if (!txt) return; y += 4; page(14); doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text(pdfTxt(titre), M, y); y += 6;
+      doc.setFont("helvetica", "normal"); doc.setFontSize(10.5); const ls = doc.splitTextToSize(pdfTxt(txt), CW); page(ls.length * 5); doc.text(ls, M, y); y += ls.length * 5; };
+    bloc("Temps", [f.tPrep && "Préparation : " + f.tPrep, f.tCuis && "Cuisson : " + f.tCuis].filter(Boolean).join("    "));
+    bloc("Allergènes", f.allerg.length ? f.allerg.join(", ") : "Aucun renseigné");
+    bloc("Matériel", f.materiel);
+    if (r.etapes?.length) { y += 4; page(14); doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text("Méthode", M, y); y += 6; doc.setFontSize(10.5);
+      r.etapes.forEach((e, i) => { const ls = doc.splitTextToSize(pdfTxt(e), CW - 8); page(ls.length * 5 + 2); doc.setFont("helvetica", "bold"); doc.text(i + 1 + ".", M, y);
+        doc.setFont("helvetica", "normal"); doc.text(ls, M + 8, y); y += ls.length * 5 + 2; }); }
+    bloc("Dressage", f.dressage); bloc("Conservation", f.conservation);
+    await partager(doc, nomFichier(r.titre, "-fiche-technique"), r.titre);
+  } catch { toast("Impossible de créer le PDF."); }
+  b.disabled = false; b.textContent = old;
+}
+
 /* ---------- partage en PDF ---------- */
 const pdfTxt = t => String(t ?? "").replace(/œ/g, "oe").replace(/Œ/g, "OE").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...").replace(/ /g, " ");
 async function sharePdf(r, b) {
@@ -507,7 +635,7 @@ $("fPlat").addEventListener("change", async e => {
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
   idb = await openDb(); recettes = await dbAll(); lock = (await setGet("lock")) || null; unlocked = !lock || lock.until > Date.now();
-  apiKey = unlocked ? (await setGet("apiKey")) || "" : ""; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
+  apiKey = unlocked ? (await setGet("apiKey")) || "" : ""; merc = (await setGet("mercuriale")) || {}; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
   navigator.storage?.persist?.().catch(() => {});
 } catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
 render();

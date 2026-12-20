@@ -59,3 +59,11 @@ details{margin-top:20px}summary{cursor:pointer;font-weight:600;min-height:44px;d
 ol.help li{margin-bottom:8px}
 [hidden]{display:none!important}
 @media(max-width:520px){.ing{grid-template-columns:62px 62px minmax(0,1fr) 44px}.fiche h2{font-size:30px}header h1{font-size:24px}}
+.scroll{overflow-x:auto}
+table.ft{font-size:16px}table.ft th{text-align:left;font-size:13px;color:var(--soft);padding:6px;border-bottom:2px solid var(--line)}
+table.ft td{vertical-align:middle}
+.px{display:flex;align-items:center;gap:4px;min-width:118px}.px input{width:76px;min-height:44px;padding:6px 8px;text-align:right}.px span{font-size:13px;color:var(--soft);white-space:nowrap}
+.tot{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:14px 0}
+.tot div{background:var(--card);border-radius:10px;padding:10px 12px}.tot span{display:block;font-size:13px;color:var(--soft)}.tot b{font-size:22px}.tot .acc{color:var(--acc)}
+.al{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:4px}.al label{display:flex;align-items:center;gap:8px;margin:0;color:var(--ink);font-weight:500;min-height:40px}
+.al input{width:22px;min-height:22px}
