@@ -1,6 +1,7 @@
 // Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
 const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
 const MODEL = "claude-opus-5-5";
+const PRICE = {in: 4, out: 20, cacheW: 5, cacheR: 0.2}; // dollars par million de tokens (Claude Opus 5.5)
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -33,6 +34,21 @@ const setPut = (k, v) => tx("reglages", "readwrite", s => s.put(v, k));
 let recettes = [], apiKey = "";
 let st = {view: "liste", id: null, cat: "Toutes", q: "", cv: {}, draft: null, queue: []};
 let importMsg = null, photoUrl = null;
+let conso = {mois: "", cout: 0, n: 0, total: 0, nTotal: 0, dernier: null};
+const moisCourant = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"); };
+const usd = v => v.toLocaleString("fr-FR", {minimumFractionDigits: v < 1 ? 3 : 2, maximumFractionDigits: v < 1 ? 3 : 2}) + " $";
+async function compter(usage, quoi) {
+  if (!usage) return 0;
+  const c = ((usage.input_tokens || 0) * PRICE.in + (usage.output_tokens || 0) * PRICE.out
+    + (usage.cache_creation_input_tokens || 0) * PRICE.cacheW + (usage.cache_read_input_tokens || 0) * PRICE.cacheR) / 1e6;
+  if (conso.mois !== moisCourant()) { conso.mois = moisCourant(); conso.cout = 0; conso.n = 0; }
+  conso.cout += c; conso.n++; conso.total += c; conso.nTotal++; conso.dernier = {c, quoi, d: Date.now()};
+  await setPut("conso", conso).catch(() => {}); return c;
+}
+function consoLigne() {
+  if (conso.mois !== moisCourant()) return `Ce mois-ci : 0 $ (aucune lecture)`;
+  return `Ce mois-ci : ${usd(conso.cout)} pour ${conso.n} lecture${conso.n > 1 ? "s" : ""}` + (conso.dernier ? ` · dernière : ${usd(conso.dernier.c)}` : "");
+}
 
 /* ---------- quantités ---------- */
 function num(v) { if (v == null || v === "") return null; const s = String(v).trim().replace(",", ".");
@@ -59,6 +75,7 @@ function vListe() {
   const l = recettes.filter(r => (st.cat === "Toutes" || r.cat === st.cat) && (!q || (r.titre + " " + (r.ings || []).map(i => i.nom).join(" ")).toLowerCase().includes(q)))
     .sort((a, b) => a.titre.localeCompare(b.titre, "fr"));
   return `${!apiKey ? `<div class="msg err">Pour lire les photos et les fichiers, ajoute d'abord ta clé dans <a href="#" data-a="reglages">Réglages</a>.</div>` : ""}
+  ${apiKey ? `<p class="tag conso" style="margin:0 0 10px"><a href="#" data-a="reglages">${esc(consoLigne())}</a></p>` : ""}
   <div class="big"><button class="pri" data-a="photo">Photo d'une recette</button><button data-a="doc">Importer un fichier</button></div>
   <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button></div>
   ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}</div>` : ""}
@@ -104,6 +121,10 @@ function vReglages() {
   ${apiKey ? `<h2 style="font-size:22px;margin-top:24px">Installer la clé sur un autre téléphone</h2>
   <p>Crée un lien et envoie-le en message privé. Il suffit de l'ouvrir dans Chrome sur l'autre téléphone pour que la clé y soit enregistrée. Ne le publie nulle part : quiconque a ce lien peut utiliser ton crédit.</p>
   <div class="row"><button data-a="sharekey">Partager le lien</button><button class="ghost" data-a="copykey">Copier le lien</button></div><div id="shareMsg"></div>` : ""}
+  <h2 style="font-size:26px;margin-top:30px">Consommation</h2>
+  ${conso.mois === moisCourant() ? `<div class="couverts" style="display:block"><div style="font-size:34px;font-weight:700">${esc(usd(conso.cout))}</div><div>ce mois-ci, pour ${conso.n} lecture${conso.n > 1 ? "s" : ""}${conso.n ? ` (en moyenne ${esc(usd(conso.cout / conso.n))})` : ""}</div></div>` : `<p>Aucune lecture ce mois-ci.</p>`}
+  <p class="tag">Depuis l'installation : ${esc(usd(conso.total))} pour ${conso.nTotal} lecture${conso.nTotal > 1 ? "s" : ""}${conso.dernier ? ` · dernière : ${esc(usd(conso.dernier.c))} (${esc(conso.dernier.quoi)}, ${esc(new Date(conso.dernier.d).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"}))})` : ""}.</p>
+  <p class="tag">Calculé sur ce téléphone, au tarif de Claude (montants en dollars, facturés en dollars). Le total de tous les téléphones et le solde restant sont sur <a href="https://platform.claude.com/usage" target="_blank" rel="noopener">platform.claude.com</a>.</p>
   <h2 style="font-size:26px;margin-top:30px">Sauvegarde</h2>
   <p>Les recettes sont gardées sur ce téléphone. Fais une sauvegarde de temps en temps (par exemple dans Google Drive) pour ne rien perdre si tu changes de téléphone.</p>
   <div class="row"><button data-a="export">Télécharger une sauvegarde</button><button class="ghost" data-a="import">Restaurer une sauvegarde</button></div>
@@ -216,7 +237,7 @@ function toggleMic() {
 function stopMic() { listening = false; try { rec?.stop(); } catch {} micUI(); }
 
 /* ---------- Claude ---------- */
-let AnthropicCls = null;
+let AnthropicCls = null, lastCost = 0;
 async function client() {
   if (!apiKey) throw {fr: "Ajoute d'abord ta clé dans Réglages."};
   if (!navigator.onLine) throw {fr: "Pas de connexion internet. La lecture automatique a besoin du réseau."};
@@ -232,12 +253,13 @@ function errFr(err) {
   if (s >= 500) return "Le service Claude est momentanément indisponible. Réessaie un peu plus tard.";
   return "La lecture a échoué. Vérifie la connexion et réessaie.";
 }
-async function ask(content, schema, effort = "high") {
+async function ask(content, schema, effort = "high", quoi = "lecture") {
   const c = await client();
   const params = {model: MODEL, max_tokens: 16000, output_config: {effort, format: {type: "json_schema", schema}}, messages: [{role: "user", content}]};
   let res;
   try { res = await c.beta.messages.create({...params, betas: ["server-side-fallback-2026-07-01"], fallbacks: "default"}); }
   catch (err) { if (err?.status === 400 && /fallback/i.test(err?.message || "")) res = await c.messages.create(params); else throw err; }
+  lastCost = await compter(res.usage, quoi);
   if (res.stop_reason === "refusal") throw {fr: "Claude n'a pas pu lire ce document. Essaie avec une autre photo."};
   if (res.stop_reason === "max_tokens") throw {fr: "Le document est trop long pour être lu d'un coup. Essaie page par page."};
   const txt = res.content.filter(b => b.type === "text").map(b => b.text).join("");
@@ -271,7 +293,7 @@ function toDrafts(j, src, photoBlob) {
 }
 function openDrafts(list) {
   if (!list.length) { setMsg("Aucune recette trouvée dans ce document.", false, true); return; }
-  setMsg(null); st.queue = list.slice(1); st.draft = list[0]; st.view = "edit"; render(); scrollTo(0, 0);
+  setMsg(null); toast(`Lecture terminée · coût : ${usd(lastCost)}`); st.queue = list.slice(1); st.draft = list[0]; st.view = "edit"; render(); scrollTo(0, 0);
 }
 function setMsg(t, busy, err) { importMsg = t ? {t, busy, err} : null; if (st.view === "liste") render(); }
 const b64 = blob => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = ko; r.readAsDataURL(blob); });
@@ -319,14 +341,14 @@ async function fixNote(b) {
   try {
     const r = recettes.find(x => x.id === st.id);
     const j = await ask([{type: "text", text: `Voici une note dictée à voix haute par un chef, à propos de sa recette « ${r?.titre || ""} ». La reconnaissance vocale a pu mal comprendre des termes de cuisine. Corrige uniquement les erreurs de reconnaissance, l'orthographe et la ponctuation ; garde exactement le sens et le style, n'ajoute rien.\n\nIngrédients de la recette, pour t'aider : ${(r?.ings || []).map(i => i.nom).join(", ")}\n\nNote :\n${t}`}],
-      {type: "object", additionalProperties: false, required: ["texte"], properties: {texte: {type: "string"}}}, "low");
+      {type: "object", additionalProperties: false, required: ["texte"], properties: {texte: {type: "string"}}}, "low", "correction");
     if ($("nn")) $("nn").value = j.texte;
   } catch (err) { toast(errFr(err)); }
   b.disabled = false; b.textContent = "Corriger le texte";
 }
 async function testKey(b) {
   apiKey = $("key").value.trim(); b.disabled = true; $("keyMsg").innerHTML = `<div class="msg busy"><div class="spin"></div>Test en cours…</div>`;
-  try { const c = await client(); await c.messages.create({model: MODEL, max_tokens: 16, output_config: {effort: "low"}, messages: [{role: "user", content: "Réponds OK."}]});
+  try { const c = await client(); const t = await c.messages.create({model: MODEL, max_tokens: 16, output_config: {effort: "low"}, messages: [{role: "user", content: "Réponds OK."}]}); await compter(t.usage, "test");
     await setPut("apiKey", apiKey); $("keyMsg").innerHTML = `<div class="msg">La clé fonctionne et elle est enregistrée.</div>`; }
   catch (err) { $("keyMsg").innerHTML = `<div class="msg err">${esc(errFr(err))}</div>`; }
   b.disabled = false;
@@ -371,7 +393,7 @@ $("fGal").addEventListener("change", e => { onPhotos(e.target.files); e.target.v
 $("fDoc").addEventListener("change", e => { onDoc(e.target.files[0]); e.target.value = ""; });
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
-  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || ""; await keyFromLink();
+  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || ""; conso = {...conso, ...((await setGet("conso")) || {})}; await keyFromLink();
   navigator.storage?.persist?.().catch(() => {});
 } catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
 render();
