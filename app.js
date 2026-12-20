@@ -101,6 +101,9 @@ function vReglages() {
   <label for="key">Clé (commence par sk-ant-)</label><input id="key" type="password" autocomplete="off" value="${esc(apiKey)}" placeholder="sk-ant-…">
   <div class="row" style="margin-top:10px"><button class="pri" data-a="savekey">Enregistrer la clé</button><button class="ghost" data-a="testkey">Tester</button></div>
   <div id="keyMsg"></div>
+  ${apiKey ? `<h2 style="font-size:22px;margin-top:24px">Installer la clé sur un autre téléphone</h2>
+  <p>Crée un lien et envoie-le en message privé. Il suffit de l'ouvrir dans Chrome sur l'autre téléphone pour que la clé y soit enregistrée. Ne le publie nulle part : quiconque a ce lien peut utiliser ton crédit.</p>
+  <div class="row"><button data-a="sharekey">Partager le lien</button><button class="ghost" data-a="copykey">Copier le lien</button></div><div id="shareMsg"></div>` : ""}
   <h2 style="font-size:26px;margin-top:30px">Sauvegarde</h2>
   <p>Les recettes sont gardées sur ce téléphone. Fais une sauvegarde de temps en temps (par exemple dans Google Drive) pour ne rien perdre si tu changes de téléphone.</p>
   <div class="row"><button data-a="export">Télécharger une sauvegarde</button><button class="ghost" data-a="import">Restaurer une sauvegarde</button></div>
@@ -170,6 +173,8 @@ document.addEventListener("click", async e => {
     case "fix": fixNote(b); break;
     case "savekey": apiKey = $("key").value.trim(); await setPut("apiKey", apiKey); $("keyMsg").innerHTML = `<div class="msg">Clé enregistrée sur ce téléphone.</div>`; break;
     case "testkey": testKey(b); break;
+    case "sharekey": { const link = keyLink(); if (navigator.share) navigator.share({title: "Mes recettes", text: "Ouvre ce lien dans Chrome pour installer l'appli de recettes :", url: link}).catch(() => {}); else copyLink(link); break; }
+    case "copykey": copyLink(keyLink()); break;
     case "export": exportBackup(); break;
     case "import": $("fBackup").click(); break;
   }
@@ -327,6 +332,19 @@ async function testKey(b) {
   b.disabled = false;
 }
 
+/* ---------- lien avec clé (la clé reste dans la partie # du lien, jamais envoyée au serveur) ---------- */
+function keyLink() { return location.origin + location.pathname + "#cle=" + encodeURIComponent(apiKey); }
+async function copyLink(link) {
+  try { await navigator.clipboard.writeText(link); $("shareMsg").innerHTML = `<div class="msg">Lien copié. Colle-le dans un message privé.</div>`; }
+  catch { $("shareMsg").innerHTML = `<div class="msg">Copie ce lien :</div><input readonly value="${esc(link)}" onclick="this.select()">`; }
+}
+async function keyFromLink() {
+  const m = location.hash.match(/^#cle=(.+)$/); if (!m) return;
+  history.replaceState(null, "", location.pathname);
+  const k = decodeURIComponent(m[1]).trim(); if (!/^sk-ant-/.test(k)) return;
+  apiKey = k; await setPut("apiKey", k); toast("Clé installée. Tout est prêt.");
+}
+
 /* ---------- sauvegarde ---------- */
 async function exportBackup() {
   const photos = {};
@@ -353,7 +371,7 @@ $("fGal").addEventListener("change", e => { onPhotos(e.target.files); e.target.v
 $("fDoc").addEventListener("change", e => { onDoc(e.target.files[0]); e.target.value = ""; });
 $("fBackup").addEventListener("change", e => { importBackup(e.target.files[0]); e.target.value = ""; });
 try {
-  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || "";
+  idb = await openDb(); recettes = await dbAll(); apiKey = (await setGet("apiKey")) || ""; await keyFromLink();
   navigator.storage?.persist?.().catch(() => {});
 } catch { $("app").innerHTML = `<div class="msg err">Impossible d'ouvrir le stockage du téléphone. Vérifie que Chrome n'est pas en navigation privée.</div>`; throw new Error("idb"); }
 render();
