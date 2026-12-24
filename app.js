@@ -2,7 +2,7 @@ import {SUPABASE_URL, SUPABASE_KEY} from "./config.js";
 // Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
 const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
 const MODEL = "claude-opus-5-5";
-const APP_VERSION = "1.11 (24/12)"; // à changer à chaque mise à jour, avec VERSION dans sw.js
+const APP_VERSION = "1.12 (24/12)"; // à changer à chaque mise à jour, avec VERSION dans sw.js
 const PRICE = {in: 4, out: 20, cacheW: 5, cacheR: 0.2}; // dollars par million de tokens (Claude Opus 5.5)
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -75,9 +75,9 @@ function render() {
   const a = $("app");
   if (CLOUD && !cloudUser) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vCloudLogin(); return; }
   if (!CLOUD && lock && !unlocked) { $("retour").hidden = true; $("reglages").hidden = true; $("titre").textContent = "Mes recettes"; a.innerHTML = vLogin(); return; } $("retour").hidden = st.view === "liste"; $("reglages").hidden = st.view !== "liste";
-  const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages", travail: "Fiche technique"};
+  const titles = {liste: "Mes recettes", fiche: "Recette", edit: "Vérifier la recette", reglages: "Réglages", travail: "Fiche technique", conv: "Convertisseur"};
   $("titre").textContent = titles[st.view];
-  a.innerHTML = st.view === "travail" ? vTravail() : st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
+  a.innerHTML = st.view === "conv" ? vConv() : st.view === "travail" ? vTravail() : st.view === "fiche" ? vFiche() : st.view === "edit" ? vEdit() : st.view === "reglages" ? vReglages() : vListe();
   if (st.view === "fiche") showPhoto(st.id);
   micUI();
 }
@@ -88,7 +88,7 @@ function vListe() {
   return `${!apiKey ? `<div class="msg err">Pour lire les photos et les fichiers, ajoute d'abord ta clé dans <a href="#" data-a="reglages">Réglages</a>.</div>` : ""}
   ${apiKey ? `<p class="tag conso" style="margin:0 0 10px"><a href="#" data-a="reglages">${esc(consoLigne())}</a></p>` : ""}
   <div class="big"><button class="pri" data-a="photo">Photo d'une recette</button><button data-a="doc">Importer un fichier</button></div>
-  <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button></div>
+  <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button><button class="ghost" data-a="conv">Convertisseur</button></div>
   ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}${importMsg.detail ? `<br><small class="tag">Détail : ${esc(importMsg.detail)}</small>` : ""}</div>` : ""}
   ${recettes.length ? `<label for="q">Rechercher une recette ou un ingrédient</label><div class="row" style="flex-wrap:nowrap"><input id="q" type="search" value="${esc(st.q)}" placeholder="ex. sauce, saumon…" style="flex:1"><button class="mic" id="micQ" data-a="micq" data-on="false" ${SR ? "" : "hidden"} aria-label="Rechercher à la voix">Voix</button></div>
   <div class="chips">${["Toutes", ...used].map(c => `<button data-cat="${esc(c)}" aria-pressed="${st.cat === c}">${esc(c)}</button>`).join("")}</div>
@@ -179,6 +179,7 @@ document.addEventListener("click", async e => {
   if (b.dataset.cat) { st.cat = b.dataset.cat; render(); return; }
   if (b.dataset.cv) { st.cv[st.id] = +b.dataset.cv; render(); return; }
   if (b.dataset.rmi != null) { readDraft(); st.draft.ings.splice(+b.dataset.rmi, 1); render(); return; }
+  if (b.id === "retour" && st.view === "conv") { st.view = "liste"; render(); return; }
   if (b.id === "retour" && st.view === "travail") { st.view = "fiche"; render(); scrollTo(0, 0); return; }
   if (b.id === "retour") { stopMic(); st.view = st.view === "edit" && recettes.some(r => r.id === st.draft?.id) ? "fiche" : "liste"; if (st.view === "liste") { st.draft = null; st.queue = []; } render(); return; }
   if (b.id === "reglages") { st.view = "reglages"; render(); return; }
@@ -220,6 +221,7 @@ document.addEventListener("click", async e => {
     case "sharekey": { const link = keyLink(); if (navigator.share) navigator.share({title: "Mes recettes", text: "Ouvre ce lien dans Chrome pour installer l'appli de recettes :", url: link}).catch(() => {}); else copyLink(link); break; }
     case "copykey": copyLink(keyLink()); break;
     case "micq": micSearch(b); break;
+    case "conv": st.view = "conv"; render(); scrollTo(0, 0); break;
     case "travail": st.view = "travail"; render(); scrollTo(0, 0); break;
     case "ficheia": ficheIA(r, b); break;
     case "fichepdf": ficheTechPdf(r, b); break;
@@ -246,6 +248,8 @@ document.addEventListener("change", async e => {
   else return;
   r.fiche = f; const y = scrollY; await save(r); scrollTo(0, y);
 });
+document.addEventListener("input", e => { if (["cvV", "cvU", "cvP", "cvD"].includes(e.target.id)) majConv(); });
+document.addEventListener("change", e => { if (["cvU", "cvP"].includes(e.target.id)) majConv(); });
 document.addEventListener("input", e => {
   if (e.target.id === "q") { st.q = e.target.value; const p = e.target.selectionStart; render(); $("q").focus(); $("q").setSelectionRange(p, p); }
   if (e.target.id === "cv") { const n = num(e.target.value); if (n && n > 0) { st.cv[st.id] = n; const y = scrollY; render(); const c = $("cv"); c.focus(); scrollTo(0, y); } }
@@ -634,6 +638,49 @@ async function keyFromLink() {
   history.replaceState(null, "", location.pathname);
   const k = decodeURIComponent(m[1]).trim(); if (!/^sk-ant-/.test(k)) return;
   await setPut("apiKey", k); if (unlocked) apiKey = k; toast("Clé installée. Tout est prêt.");
+}
+
+/* ---------- convertisseur d'unités ---------- */
+// masse volumique moyenne en g par ml (valeurs indicatives de cuisine)
+const DENS = [["Eau", 1], ["Lait entier", 1.03], ["Crème liquide", 1.0], ["Huile", 0.92], ["Beurre fondu", 0.91], ["Œufs battus", 1.03], ["Vin", 0.99], ["Jus de fruits", 1.04],
+  ["Miel", 1.42], ["Sirop de glucose", 1.4], ["Farine", 0.55], ["Sucre semoule", 0.85], ["Sucre glace", 0.56], ["Cassonade", 0.8], ["Sel fin", 1.2], ["Fécule de maïs", 0.55],
+  ["Cacao en poudre", 0.45], ["Poudre d'amande", 0.45], ["Riz cru", 0.85], ["Semoule", 0.7], ["Autre (je règle moi-même)", 0]];
+const UNITS = {mg: ["m", 0.001], g: ["m", 1], kg: ["m", 1000], ml: ["v", 1], cl: ["v", 10], dl: ["v", 100], l: ["v", 1000], cc: ["v", 5], cs: ["v", 15]};
+const ULAB = {mg: "mg", g: "g", kg: "kg", ml: "ml", cl: "cl", dl: "dl", l: "l", cc: "cuillère à café (5 ml)", cs: "cuillère à soupe (15 ml)"};
+let cvState = {v: "1", u: "l", p: 0, d: "1"};
+const nfr = (x, d = 3) => Number(x.toPrecision(d >= 3 && x >= 1000 ? 6 : 4)).toLocaleString("fr-FR", {maximumFractionDigits: x < 1 ? 3 : x < 100 ? 2 : 0});
+function vConv() {
+  const c = cvState;
+  return `<div class="row" style="flex-wrap:nowrap"><div style="flex:1"><label for="cvV">Quantité</label><input id="cvV" inputmode="decimal" value="${esc(c.v)}" style="font-size:24px;font-weight:700"></div>
+  <div style="flex:1"><label for="cvU">Unité</label><select id="cvU" style="font-size:20px">${Object.keys(UNITS).map(u => `<option value="${u}" ${u === c.u ? "selected" : ""}>${esc(ULAB[u])}</option>`).join("")}</select></div></div>
+  <label for="cvP">Produit (pour passer des litres aux grammes)</label><select id="cvP">${DENS.map(([n], i) => `<option value="${i}" ${i === +c.p ? "selected" : ""}>${esc(n)}</option>`).join("")}</select>
+  <div id="cvDw" ${DENS[c.p][1] ? "hidden" : ""}><label for="cvD">Poids d'un litre de ce produit (en kg)</label><input id="cvD" inputmode="decimal" value="${esc(c.d)}"></div>
+  <div id="cvR">${convRes()}</div>
+  <section><h3>Repères</h3><table><tbody>
+  <tr><td class="qt">1 œuf</td><td>environ 50 g sans coquille (jaune 20 g, blanc 30 g)</td></tr>
+  <tr><td class="qt">1 cs</td><td>15 ml, soit environ 15 g d'eau, 9 g de farine, 13 g de sucre</td></tr>
+  <tr><td class="qt">1 cc</td><td>5 ml, soit environ 5 g d'eau, 3 g de farine, 6 g de sel</td></tr>
+  <tr><td class="qt">1 verre</td><td>environ 20 cl</td></tr>
+  <tr><td class="qt">1 pincée</td><td>environ 0,5 g</td></tr>
+  <tr><td class="qt">1 feuille de gélatine</td><td>2 g</td></tr></tbody></table>
+  <p class="tag">Les passages entre volume et poids utilisent des valeurs moyennes : elles changent un peu selon le produit (tassé ou non, température).</p></section>`;
+}
+function convRes() {
+  const c = cvState, q = num(c.v), [kind, f] = UNITS[c.u] || ["v", 1];
+  const dens = DENS[c.p]?.[1] || num(c.d) || 0;
+  if (q == null) return `<p class="tag" style="margin-top:14px">Entre une quantité.</p>`;
+  const ml = kind === "v" ? q * f : (dens ? q * f / dens : null), g = kind === "m" ? q * f : (dens ? q * f * dens : null);
+  const ligne = (val, lab) => `<div><span>${esc(lab)}</span><b>${esc(nfr(val))}</b></div>`;
+  const vol = ml == null ? "" : [ligne(ml, "ml"), ligne(ml / 10, "cl"), ligne(ml / 100, "dl"), ligne(ml / 1000, "litres"), ligne(ml / 15, "cuillères à soupe"), ligne(ml / 5, "cuillères à café")].join("");
+  const mas = g == null ? "" : [ligne(g, "grammes"), ligne(g / 1000, "kg")].join("");
+  const prod = DENS[c.p][1] ? DENS[c.p][0].toLowerCase() : "ce produit";
+  return `<h3 style="font-size:22px;margin:18px 0 6px">${esc(nfr(q))} ${esc(c.u)} ${/^[aeiouyhéèœ]/i.test(prod) ? "d'" : "de "}${esc(prod)} =</h3>
+  ${kind === "m" ? `<div class="tot">${mas}</div><div class="tot">${vol}</div>` : `<div class="tot">${vol}</div><div class="tot">${mas}</div>`}
+  ${(ml == null || g == null) ? `<p class="tag">Choisis un produit pour avoir aussi l'équivalent en ${kind === "m" ? "volume" : "poids"}.</p>` : ""}`;
+}
+function majConv() {
+  cvState = {v: $("cvV").value, u: $("cvU").value, p: +$("cvP").value, d: $("cvD")?.value || cvState.d};
+  $("cvDw").hidden = !!DENS[cvState.p][1]; $("cvR").innerHTML = convRes();
 }
 
 /* ---------- fiche de travail (fiche technique) ---------- */
