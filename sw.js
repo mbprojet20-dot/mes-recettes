@@ -1,5 +1,5 @@
 // Garde l'appli disponible hors ligne. Changer VERSION à chaque mise à jour.
-const VERSION = "v10";
+const VERSION = "v11";
 const FILES = ["./", "index.html", "style.css", "app.js", "manifest.webmanifest", "icons/icon-192.png", "icons/icon-512.png",
   "vendor/anthropic.js", "vendor/mammoth.browser.min.js", "vendor/xlsx.full.min.js", "vendor/jspdf.umd.min.js", "vendor/supabase.js", "config.js"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES))); self.skipWaiting(); });

@@ -2,7 +2,7 @@ import {SUPABASE_URL, SUPABASE_KEY} from "./config.js";
 // Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
 const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
 const MODEL = "claude-opus-5-5";
-const APP_VERSION = "1.10 (24/12)"; // à changer à chaque mise à jour, avec VERSION dans sw.js
+const APP_VERSION = "1.11 (24/12)"; // à changer à chaque mise à jour, avec VERSION dans sw.js
 const PRICE = {in: 4, out: 20, cacheW: 5, cacheR: 0.2}; // dollars par million de tokens (Claude Opus 5.5)
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -307,6 +307,11 @@ function errFr(err) {
   if (s === 429) return "Trop de demandes d'un coup. Réessaie dans une minute.";
   if (s === 413) return "Fichier trop gros. Essaie avec moins de pages.";
   if (s === 529 || s >= 500) return "Le service Claude est momentanément surchargé ou indisponible. Réessaie dans quelques minutes.";
+  if (/usage limits?|spend(ing)? limit/i.test(m)) {
+    const d = m.match(/(\d{4}-\d{2}-\d{2})(?:\s*at\s*(\d{2}:\d{2}))?/); let quand = "";
+    if (d) { const t = new Date(d[1] + "T" + (d[2] || "00:00") + ":00Z"); if (!isNaN(t)) quand = " Les lectures reprendront le " + t.toLocaleString("fr-FR", {dateStyle: "long", timeStyle: "short"}) + "."; }
+    return "La limite de dépense de ton compte Claude est atteinte." + quand + " Pour lire avant, augmente la limite sur platform.claude.com, dans Settings > Limits.";
+  }
   if (s === 400) return "Claude a refusé la demande (photo ou fichier non accepté).";
   if (err?.name === "APIConnectionTimeoutError" || /timed? ?out/i.test(m)) return "La lecture a pris trop de temps. Réessaie, si possible avec une photo plus nette.";
   if (err?.name === "APIConnectionError" || /fetch|network|connection|load failed/i.test(m)) return "La connexion a été coupée pendant la lecture. Garde l'appli ouverte et l'écran allumé jusqu'à la fin, puis réessaie.";
