@@ -88,7 +88,7 @@ function vListe() {
   ${apiKey ? `<p class="tag conso" style="margin:0 0 10px"><a href="#" data-a="reglages">${esc(consoLigne())}</a></p>` : ""}
   <div class="big"><button class="pri" data-a="photo">Photo d'une recette</button><button data-a="doc">Importer un fichier</button></div>
   <div class="row" style="margin-top:10px"><button class="ghost" data-a="gal">Photos de la galerie</button><button class="ghost" data-a="new">Écrire une recette</button></div>
-  ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}</div>` : ""}
+  ${importMsg ? `<div class="msg ${importMsg.err ? "err" : ""}">${importMsg.busy ? '<div class="busy"><div class="spin"></div>' : ""}<span>${esc(importMsg.t)}</span>${importMsg.busy ? "</div>" : ""}${importMsg.detail ? `<br><small class="tag">Détail : ${esc(importMsg.detail)}</small>` : ""}</div>` : ""}
   ${recettes.length ? `<label for="q">Rechercher une recette ou un ingrédient</label><div class="row" style="flex-wrap:nowrap"><input id="q" type="search" value="${esc(st.q)}" placeholder="ex. sauce, saumon…" style="flex:1"><button class="mic" id="micQ" data-a="micq" data-on="false" ${SR ? "" : "hidden"} aria-label="Rechercher à la voix">Voix</button></div>
   <div class="chips">${["Toutes", ...used].map(c => `<button data-cat="${esc(c)}" aria-pressed="${st.cat === c}">${esc(c)}</button>`).join("")}</div>
   <ul class="list">${l.map(r => `<li><button data-open="${esc(r.id)}"><b>${esc(r.titre)}</b><span class="tag">${esc(r.cat)} · ${esc(r.portions)} couv.</span></button></li>`).join("") || '<li class="tag">Aucune recette trouvée.</li>'}</ul>
@@ -299,15 +299,33 @@ async function client() {
   return new AnthropicCls({apiKey, dangerouslyAllowBrowser: true, maxRetries: 2});
 }
 function errFr(err) {
-  if (err?.fr) return err.fr; const s = err?.status;
+  if (err?.fr) return err.fr; const s = err?.status, m = String(err?.message || "");
   if (s === 401) return "La clé n'est pas valide. Vérifie-la dans Réglages.";
-  if (s === 402 || /credit balance/i.test(err?.message || "")) return "Plus de crédit sur le compte Claude. Ajoute du crédit sur platform.claude.com.";
+  if (s === 402 || /credit balance/i.test(m)) return "Plus de crédit sur le compte Claude. Ajoute du crédit sur platform.claude.com.";
   if (s === 429) return "Trop de demandes d'un coup. Réessaie dans une minute.";
   if (s === 413) return "Fichier trop gros. Essaie avec moins de pages.";
-  if (s >= 500) return "Le service Claude est momentanément indisponible. Réessaie un peu plus tard.";
-  return "La lecture a échoué. Vérifie la connexion et réessaie.";
+  if (s === 529 || s >= 500) return "Le service Claude est momentanément surchargé ou indisponible. Réessaie dans quelques minutes.";
+  if (s === 400) return "Claude a refusé la demande (photo ou fichier non accepté).";
+  if (err?.name === "APIConnectionTimeoutError" || /timed? ?out/i.test(m)) return "La lecture a pris trop de temps. Réessaie, si possible avec une photo plus nette.";
+  if (err?.name === "APIConnectionError" || /fetch|network|connection|load failed/i.test(m)) return "La connexion a été coupée pendant la lecture. Garde l'appli ouverte et l'écran allumé jusqu'à la fin, puis réessaie.";
+  if (err instanceof SyntaxError) return "La réponse de Claude était incomplète. Réessaie.";
+  return "La lecture a échoué. Réessaie.";
+}
+// détail technique affiché en petit sous le message, pour pouvoir diagnostiquer
+function errDetail(err) {
+  if (!err || err.fr) return err?.detail || "";
+  const m = String(err.message || err.name || err).replace(/\s+/g, " ").slice(0, 220);
+  return [err.status, err.name && err.name !== "Error" ? err.name : "", m].filter(Boolean).join(" · ");
 }
 async function ask(content, schema, effort = "high", quoi = "lecture") {
+  let wl = null; try { wl = await navigator.wakeLock?.request("screen"); } catch {}
+  try { return await askOnce(content, schema, effort, quoi); }
+  catch (err) {
+    if (err?.name === "APIConnectionError" || err?.name === "APIConnectionTimeoutError") return await askOnce(content, schema, effort, quoi);
+    throw err;
+  } finally { try { await wl?.release(); } catch {} }
+}
+async function askOnce(content, schema, effort, quoi) {
   const c = await client();
   const params = {model: MODEL, max_tokens: 16000, output_config: {effort, format: {type: "json_schema", schema}}, messages: [{role: "user", content}]};
   let res;
@@ -349,26 +367,44 @@ function openDrafts(list) {
   if (!list.length) { setMsg("Aucune recette trouvée dans ce document.", false, true); return; }
   setMsg(null); toast(`Lecture terminée · coût : ${usd(lastCost)}`); st.queue = list.slice(1); st.draft = list[0]; st.view = "edit"; render(); scrollTo(0, 0);
 }
-function setMsg(t, busy, err) { importMsg = t ? {t, busy, err} : null; if (st.view === "liste") render(); }
+function setMsg(t, busy, err, detail) { importMsg = t ? {t, busy, err, detail} : null; if (st.view === "liste") render(); }
 const b64 = blob => new Promise((ok, ko) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(",")[1]); r.onerror = ko; r.readAsDataURL(blob); });
-function shrink(blob, max = 2000) {
-  return new Promise((ok, ko) => { const img = new Image(); const u = URL.createObjectURL(blob);
-    img.onload = () => { const s = Math.min(1, max / Math.max(img.width, img.height)); const c = document.createElement("canvas");
-      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s); c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-      URL.revokeObjectURL(u); c.toBlob(b => b ? ok(b) : ko(), "image/jpeg", .88); };
-    img.onerror = () => { URL.revokeObjectURL(u); ko(); }; img.src = u; });
+function drawTo(src, w, h) {
+  const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(src, 0, 0, w, h);
+  return new Promise(ok => c.toBlob(b => { c.width = c.height = 0; ok(b); }, "image/jpeg", .88));
+}
+async function shrinkOnce(blob, max) {
+  // 1) createImageBitmap : décode sans bloquer et gère mieux les très grandes photos d'iPhone
+  if (window.createImageBitmap) {
+    try { const bm = await createImageBitmap(blob); const s = Math.min(1, max / Math.max(bm.width, bm.height));
+      const out = await drawTo(bm, Math.round(bm.width * s), Math.round(bm.height * s)); bm.close?.(); if (out) return out; } catch {}
+  }
+  // 2) méthode classique
+  const u = URL.createObjectURL(blob);
+  try { const img = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = ko; i.src = u; });
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    return await drawTo(img, Math.round(img.naturalWidth * s), Math.round(img.naturalHeight * s)); }
+  catch { return null; } finally { URL.revokeObjectURL(u); }
+}
+async function shrink(blob, max = 2000) {
+  for (const m of [max, 1600, 1200]) { const b = await shrinkOnce(blob, Math.min(m, max)); if (b && b.size > 1000) return b; }
+  // dernier recours : envoyer la photo telle quelle si Claude accepte son format et qu'elle n'est pas trop lourde
+  if (/^image\/(jpeg|png|webp|gif)$/.test(blob.type) && blob.size < 4.5e6) return blob;
+  throw {fr: /hei[cf]/i.test(blob.type || blob.name || "")
+    ? "Cette photo est au format HEIC, que le téléphone n'arrive pas à convertir. Sur iPhone : Réglages > Appareil photo > Formats > « Le plus compatible », puis reprends la photo."
+    : "Impossible d'ouvrir cette photo. Réessaie avec une autre photo, ou reprends-la avec l'appareil photo.", detail: `${blob.type || "type inconnu"} · ${Math.round(blob.size / 1024)} Ko`};
 }
 async function onPhotos(files) {
   files = [...files]; if (!files.length) return;
-  setMsg(`Lecture de ${files.length > 1 ? files.length + " photos" : "la photo"}… (environ 20 à 40 secondes)`, true);
+  setMsg(`Lecture de ${files.length > 1 ? files.length + " photos" : "la photo"}… (environ 20 à 40 secondes). Garde l'appli ouverte.`, true);
   try {
     const imgs = await Promise.all(files.map(f => shrink(f)));
     const content = [];
-    for (const [i, im] of imgs.entries()) { if (imgs.length > 1) content.push({type: "text", text: `Page ${i + 1} :`}); content.push({type: "image", source: {type: "base64", media_type: "image/jpeg", data: await b64(im)}}); }
+    for (const [i, im] of imgs.entries()) { if (imgs.length > 1) content.push({type: "text", text: `Page ${i + 1} :`}); content.push({type: "image", source: {type: "base64", media_type: /^image\/(png|webp|gif)$/.test(im.type) ? im.type : "image/jpeg", data: await b64(im)}}); }
     content.push({type: "text", text: PROMPT + (imgs.length > 1 ? "\n\nCes photos sont des pages successives : une recette peut continuer d'une page à l'autre." : "")});
     const j = await ask(content, RECIPE_SCHEMA);
     openDrafts(toDrafts(j, "photo", imgs[0]));
-  } catch (err) { setMsg(errFr(err), false, true); }
+  } catch (err) { console.error(err); setMsg(errFr(err), false, true, errDetail(err)); }
 }
 const libs = {};
 const lib = src => libs[src] ??= new Promise((ok, ko) => { const s = document.createElement("script"); s.src = src; s.onload = ok; s.onerror = () => { delete libs[src]; ko({fr: "Impossible de charger le lecteur de fichiers. Vérifie la connexion."}); }; document.head.appendChild(s); });
@@ -388,7 +424,7 @@ async function onDoc(f) {
       content = [{type: "text", text: PROMPT + "\n\nContenu du document :\n<document>\n" + text + "\n</document>"}];
     }
     openDrafts(toDrafts(await ask(content, RECIPE_SCHEMA), "fichier"));
-  } catch (err) { setMsg(errFr(err), false, true); }
+  } catch (err) { console.error(err); setMsg(errFr(err), false, true, errDetail(err)); }
 }
 async function fixNote(b) {
   const t = $("nn").value.trim(); if (!t) return; stopMic(); b.disabled = true; b.textContent = "Correction…";
@@ -404,7 +440,7 @@ async function testKey(b) {
   apiKey = $("key").value.trim(); b.disabled = true; $("keyMsg").innerHTML = `<div class="msg busy"><div class="spin"></div>Test en cours…</div>`;
   try { const c = await client(); const t = await c.messages.create({model: MODEL, max_tokens: 16, output_config: {effort: "low"}, messages: [{role: "user", content: "Réponds OK."}]}); await compter(t.usage, "test");
     await setPut("apiKey", apiKey); $("keyMsg").innerHTML = `<div class="msg">La clé fonctionne et elle est enregistrée.</div>`; }
-  catch (err) { $("keyMsg").innerHTML = `<div class="msg err">${esc(errFr(err))}</div>`; }
+  catch (err) { $("keyMsg").innerHTML = `<div class="msg err">${esc(errFr(err))}${errDetail(err) ? `<br><small class="tag">Détail : ${esc(errDetail(err))}</small>` : ""}</div>`; }
   b.disabled = false;
 }
 
