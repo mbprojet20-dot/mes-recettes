@@ -2,6 +2,7 @@ import {SUPABASE_URL, SUPABASE_KEY} from "./config.js";
 // Mes recettes : appli autonome (stockage sur le téléphone, lecture par Claude avec la clé de l'utilisateur)
 const CATS = ["Entrées","Plats","Poissons","Viandes","Garnitures","Sauces & fonds","Desserts","Pâtisserie","Boulangerie","Bases","Autres"];
 const MODEL = "claude-opus-5-5";
+const APP_VERSION = "1.10 (24/12)"; // à changer à chaque mise à jour, avec VERSION dans sw.js
 const PRICE = {in: 4, out: 20, cacheW: 5, cacheR: 0.2}; // dollars par million de tokens (Claude Opus 5.5)
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -140,7 +141,8 @@ function vReglages() {
   <h2 style="font-size:26px;margin-top:30px">Sauvegarde</h2>
   <p>Les recettes sont gardées sur ce téléphone. Fais une sauvegarde de temps en temps (par exemple dans Google Drive) pour ne rien perdre si tu changes de téléphone.</p>
   <div class="row"><button data-a="export">Télécharger une sauvegarde</button><button class="ghost" data-a="import">Restaurer une sauvegarde</button></div>
-  <p class="tag" style="margin-top:24px">Pour installer l'appli : menu ⋮ de Chrome, puis « Ajouter à l'écran d'accueil » ou « Installer l'application ».</p>`;
+  <p class="tag" style="margin-top:24px">Version de l'appli : <b>${APP_VERSION}</b></p>
+  <p class="tag">Pour installer l'appli : menu ⋮ de Chrome, puis « Ajouter à l'écran d'accueil » ou « Installer l'application ».</p>`;
 }
 let platUrl = null;
 async function showPlat(id) {
@@ -817,4 +819,12 @@ try {
 if (CLOUD) { try { await cloudInit(); } catch { cloudErr = true; } }
 render();
 if (CLOUD && cloudUser) sync();
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator) {
+  const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.register("sw.js", {updateViaCache: "none"}).then(r => r.update()).catch(() => {});
+  // une nouvelle version vient de s'installer : on recharge une fois pour l'utiliser, sauf si quelque chose est en cours de saisie
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloaded || st.view === "edit" || importMsg?.busy || document.activeElement?.matches?.("input,textarea")) return;
+    reloaded = true; location.reload();
+  });
+}
